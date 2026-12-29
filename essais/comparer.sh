@@ -22,7 +22,7 @@ diff)
 	ko=0
 	for f in "$2"/*.txt; do
 		n=$(basename "$f")
-		if d=$(diff <(grep -v 'aller-retour' "$f") <(grep -v 'aller-retour' "$3/$n")); then echo "identique  $n ($(wc -l < "$f") lignes)"; else ko=$((ko + 1)); echo "DIFFERENT  $n"; head -${LIGNES:-12} <<< "$d"; fi
+		if d=$(diff <(grep -av "aller-retour" "$f") <(grep -av "aller-retour" "$3/$n")); then echo "identique  $n ($(wc -l < "$f") lignes)"; else ko=$((ko + 1)); echo "DIFFERENT  $n"; head -${LIGNES:-12} <<< "$d"; fi
 	done
 	echo "$ko differents"; [ $ko = 0 ] ;;
 *) sed -n 2,6p "$0"; exit 2 ;;

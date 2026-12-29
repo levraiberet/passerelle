@@ -5,6 +5,7 @@
 Runs Windows programs on Linux as ordinary processes. It is an independent implementation, not based on Wine, and contains no Microsoft file.
 
 ```sh
+curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.1.0/passerelle-linux-x86_64.tar.gz
 tar xzf passerelle-linux-x86_64.tar.gz
 ./passerelle/passerelle program.exe arguments
 ```
@@ -15,7 +16,7 @@ tar xzf passerelle-linux-x86_64.tar.gz
 
 - **Small and self-contained.** Two static binaries of about 4 MB each (64-bit and 32-bit), no installation, no prefix to create, no server process. It runs on any x86-64 Linux, glibc or musl.
 - **Sandboxed by default.** A program sees its own folder, its `C:` drive and the files you pass to it. Your home directory, SSH keys and other processes are hidden with namespaces, and dangerous system calls are blocked with seccomp. No root needed.
-- **Checked against Windows.** On every commit, CI runs the same test programs on a real Windows and here, then compares the output line by line.
+- **Checked against Windows.** On every commit, CI runs the same test programs, in 32 and 64 bits, on a real Windows and here, then compares the output line by line.
 
 The program's machine code runs directly on the CPU. The Windows functions it calls are written in C on top of Linux system calls.
 
@@ -29,6 +30,8 @@ The program's machine code runs directly on the CPU. The Windows functions it ca
 | WPF, WinForms on .NET 5+, Direct3D 12, drivers, anti-cheat | not supported |
 
 Windows need a Wayland session. They have only been tried on the [BeretOS](https://github.com/levraiberet/BeretOS) desktop so far, not on GNOME or KDE. OpenGL and Direct3D 9 to 11 are in the source but not in this build, because they need Mesa. The full list of tests is in [COMPATIBILITE.md](COMPATIBILITE.md) (in French).
+
+The ANSI code page is UTF-8, as with the Windows option of the same name. A program that hard-codes text in an older code page, such as 1252, shows wrong accents.
 
 `passerelle --analyse program.exe` tells you, without running it, whether a program can work and what is missing.
 

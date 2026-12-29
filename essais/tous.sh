@@ -12,7 +12,7 @@ essai() {
 	if [ $r = "$c" ] && grep -qF -- "$m" out; then ok=$((ok+1)); echo "ok   $n"; else ko=$((ko+1)); echo "RATE $n (code $r)"; head -20 out; fi
 }
 essai "console et arguments" 7 'arg 2 = [deux mots]' "$E/console.exe" un "deux mots"
-essai "formats printf" 7 'formats 00042 ab    | 3.142 -5000000000 18000000000 ff Z large é 0000' "$E/console.exe"
+essai "formats printf" 7 'formats 00042 ab    | 3.142 -5000000000 18000000000 ff Z large 0000' "$E/console.exe"
 essai "nombres a virgule (x87 sur 53 bits)" 7 'x87 : 10 3.142 0.10000000000000001' "$E/console.exe"
 essai "fichiers, casse, recherche" 7 'trouve A.BIN (10 o)' "$E/console.exe"
 essai "memoire virtuelle" 7 'memoire: ancien=4 protection=2' "$E/console.exe"

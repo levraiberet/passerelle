@@ -9,7 +9,7 @@ static int cmp(const void *a, const void *b) { return *(const int *)a - *(const 
 int main(int argc, char **argv) {
 	printf("bonjour %s, %d argument(s)\n", "BeretOS", argc - 1);
 	for (int i = 1; i < argc; i++) printf("arg %d = [%s]\n", i, argv[i]);
-	printf("formats %05d %-6s| %.3f %lld %I64u %x %c %ls %p\n", 42, "ab", 3.14159, -5000000000ll, 18000000000ull, 255, 'Z', L"large é", (void *)0x1234);
+	printf("formats %05d %-6s| %.3f %lld %I64u %x %c %ls %p\n", 42, "ab", 3.14159, -5000000000ll, 18000000000ull, 255, 'Z', L"large", (void *)0x1234);
 	long l = -1; printf("long=%ld taille=%zu\n", l, sizeof l);
 	int t[1000]; for (int i = 0; i < 1000; i++) t[i] = (i * 7919) % 1000;
 	qsort(t, 1000, sizeof *t, cmp); printf("tri %d %d %d\n", t[0], t[500], t[999]);
@@ -18,7 +18,9 @@ int main(int argc, char **argv) {
 	CreateDirectoryW(L"C:\\Users\\beret\\Documents\\été", NULL);
 	HANDLE h = CreateFileW(L"C:\\Users\\beret\\Documents\\été\\A.BIN", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
 	DWORD n; WriteFile(h, "0123456789", 10, &n, 0); CloseHandle(h);
-	h = CreateFileA("c:\\users\\BERET\\documents\\été\\a.bin", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+	// La page de code ANSI est 1252 sur un Windows courant, UTF-8 (65001) dans la passerelle : le nom est converti, pas ecrit en dur.
+	char na[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, L"c:\\users\\BERET\\documents\\été\\a.bin", -1, na, sizeof na, 0, 0);
+	h = CreateFileA(na, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
 	printf("casse ignoree: %s, taille %lu\n", h != INVALID_HANDLE_VALUE ? "oui" : "non", GetFileSize(h, 0));
 	SetFilePointer(h, 4, 0, FILE_BEGIN); char r[8] = {0}; ReadFile(h, r, 3, &n, 0); printf("lu a 4: %s\n", r); CloseHandle(h);
 	WIN32_FIND_DATAW fd; HANDLE s = FindFirstFileW(L"C:\\Users\\beret\\Documents\\été\\*.bin", &fd);

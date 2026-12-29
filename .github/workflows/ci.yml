@@ -8,39 +8,60 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: passerelle-linux-x86_64
           path: dist/passerelle-linux-x86_64.tar.gz
 
+  programs32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix > /dev/null
+          CIBLE=i686 B=bin32 sh essais/construire.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs32
+          path: essais/bin32
+
   # The reference: the same programs, run by a real Windows.
   windows:
+    needs: programs32
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs32
+          path: essais/bin32
       - run: sh essais/construire.sh
       - run: |
           mkdir -p /c/Users/beret/Documents
           bash essais/comparer.sh lancer essais/bin reference
+          bash essais/comparer.sh lancer essais/bin32 reference32
           cat reference/attente.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
             essais/bin
+            essais/bin32
             reference
+            reference32
 
   compare:
     needs: [build, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: a
       - name: Unpack
@@ -54,7 +75,30 @@ jobs:
           mkdir -p ~/.ssh s && echo secret | tee ~/.ssh/key ~/secret.txt /tmp/secret.txt > /dev/null
           cp a/windows/essais/bin/fuite.exe s/ && cd s
           ../passerelle/passerelle fuite.exe -$HOME/.ssh/key -$HOME/secret.txt -/tmp/secret.txt
-      - name: Same output as Windows
+      - name: Same output as Windows, 64-bit
+        if: always()
         run: |
           PASSERELLE=$PWD/passerelle/passerelle bash essais/comparer.sh lancer a/windows/essais/bin here
           LIGNES=40 bash essais/comparer.sh diff a/windows/reference here
+      - name: Same output as Windows, 32-bit
+        if: always()
+        run: |
+          PASSERELLE=$PWD/passerelle/passerelle bash essais/comparer.sh lancer a/windows/essais/bin32 here32
+          LIGNES=40 bash essais/comparer.sh diff a/windows/reference32 here32
+
+  # A tag publishes the archive that has just passed every check above.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: compare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: passerelle-linux-x86_64
+      - run: |
+          sha256sum passerelle-linux-x86_64.tar.gz > passerelle-linux-x86_64.tar.gz.sha256
+          gh release create "$GITHUB_REF_NAME" passerelle-linux-x86_64.tar.gz* --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

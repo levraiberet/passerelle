@@ -1,0 +1,1 @@
+essai : police et icones MIT (Microsoft), OFL (Selawik) : textes dans LICENSE-*

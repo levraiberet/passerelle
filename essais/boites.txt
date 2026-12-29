@@ -1,0 +1,21 @@
+# IFileDialog::Show dans le bureau d'essai : bash bureau/essai.sh boites.txt <dossier>, avec passerelle64 et boites.exe dans le dossier /boites de la racine
+screen 1280 800
+sh mkdir -p /data/windows /usr/share/beretos; cp /polices/*.ttf /usr/share/beretos/; cp /boites/passerelle64 /boites/boites.exe /tmp/
+sh cd /tmp; WAYLAND_DISPLAY=/essai/wl/wayland-0 ./passerelle64 --enfant boites.exe > /essai/boites.log 2>&1 & echo lance
+wait 2.5
+shot 01-ouvrir
+type note.txt
+key 28
+wait 1.5
+shot 02-enregistrer
+type copie
+key 28
+wait 1.5
+shot 03-dossier
+key 28
+wait 1.5
+shot 04-annuler
+key 1
+wait 1
+sh cat /essai/boites.log
+shot 05-fin

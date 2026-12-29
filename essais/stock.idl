@@ -1,0 +1,15 @@
+[uuid(5a1c0a11-7d0e-4b6e-9d3a-1f0b7c2e4a10), version(2.3), helpstring("Essai de bibliotheque de types")]
+library EssaiLib
+{
+	importlib("stdole2.tlb");
+	typedef [uuid(5a1c0a11-7d0e-4b6e-9d3a-1f0b7c2e4a14)] enum Couleur { Rouge, Vert = 5, Bleu } Couleur;
+	[object, uuid(5a1c0a11-7d0e-4b6e-9d3a-1f0b7c2e4a11), dual, oleautomation, helpstring("Une interface")]
+	interface ICompte : IDispatch {
+		[id(1)] HRESULT Ajoute([in] long n);
+		[id(2), propget] HRESULT Total([out, retval] long *n);
+	};
+	[uuid(5a1c0a11-7d0e-4b6e-9d3a-1f0b7c2e4a12), helpstring("La classe")]
+	coclass Compte { [default] interface ICompte; };
+	[uuid(5a1c0a11-7d0e-4b6e-9d3a-1f0b7c2e4a13)]
+	dispinterface DEvenements { properties: methods: [id(1)] void Change(); };
+};

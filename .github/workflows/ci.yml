@@ -1,0 +1,60 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: passerelle-linux-x86_64
+          path: dist/passerelle-linux-x86_64.tar.gz
+
+  # The reference: the same programs, run by a real Windows.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh essais/construire.sh
+      - run: |
+          mkdir -p /c/Users/beret/Documents
+          bash essais/comparer.sh lancer essais/bin reference
+          cat reference/attente.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            essais/bin
+            reference
+
+  compare:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: a
+      - name: Unpack
+        run: |
+          tar xzf a/passerelle-linux-x86_64/passerelle-linux-x86_64.tar.gz
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Self-checking programs
+        run: bash essais/tous.sh passerelle/passerelle a/windows/essais/bin
+      - name: Sandbox hides personal files
+        run: |
+          mkdir -p ~/.ssh s && echo secret | tee ~/.ssh/key ~/secret.txt /tmp/secret.txt > /dev/null
+          cp a/windows/essais/bin/fuite.exe s/ && cd s
+          ../passerelle/passerelle fuite.exe -$HOME/.ssh/key -$HOME/secret.txt -/tmp/secret.txt
+      - name: Same output as Windows
+        run: |
+          PASSERELLE=$PWD/passerelle/passerelle bash essais/comparer.sh lancer a/windows/essais/bin here
+          LIGNES=40 bash essais/comparer.sh diff a/windows/reference here

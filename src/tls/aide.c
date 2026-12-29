@@ -1,0 +1,159 @@
+// passerelle-tls : le TLS de WinHTTP et WinINet, hors de la passerelle, avec la libssl du systeme.
+// Lance par la passerelle a sa premiere connexion HTTPS (voir protocole.h) ; il herite de son bac a sable.
+// Le certificat est toujours verifie (chaine, dates, nom) : seuls les ecarts que le programme demande
+// lui-meme sont toleres, et rien n'est envoye avant la fin de la verification. Aucun repli en clair.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include "protocole.h"
+
+static SSL_CTX *ctx;
+typedef struct { TlsDemande q; int server, data; uint32_t error; } Conn;
+
+static int verify_callback(int ok, X509_STORE_CTX *store) {
+	if (ok) return 1;
+	SSL *ssl = X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
+	Conn *c = SSL_get_app_data(ssl);
+	int e = X509_STORE_CTX_get_error(store);
+	uint32_t bit = e == X509_V_ERR_CERT_HAS_EXPIRED || e == X509_V_ERR_CERT_NOT_YET_VALID ? BAD_DATE
+		: e == X509_V_ERR_HOSTNAME_MISMATCH || e == X509_V_ERR_IP_ADDRESS_MISMATCH ? BAD_CN
+		: e == X509_V_ERR_INVALID_PURPOSE ? BAD_USAGE : BAD_CA;
+	if (c->q.ignore & bit) return 1; // le programme a demande a passer outre
+	c->error = bit;
+	return 0;
+}
+static int wait_fd(int fd, short ev, int ms) {
+	struct pollfd p = {fd, ev, 0};
+	int r;
+	do r = poll(&p, 1, ms > 0 ? ms : -1); while (r < 0 && errno == EINTR);
+	return r;
+}
+static int handshake(Conn *c, SSL *ssl) {
+	const char *host = c->q.hote;
+	SSL_set_app_data(ssl, c);
+	if (!SSL_set_fd(ssl, c->server)) return TLS_CANAL;
+	unsigned char ip[16];
+	if (inet_pton(AF_INET, host, ip) == 1 || inet_pton(AF_INET6, host, ip) == 1) {
+		if (!X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host)) return TLS_CANAL;
+	} else if (!*host || !SSL_set1_host(ssl, host) || !SSL_set_tlsext_host_name(ssl, host)) return TLS_CANAL;
+	for (;;) {
+		ERR_clear_error();
+		int k = SSL_connect(ssl);
+		if (k == 1) break;
+		int e = SSL_get_error(ssl, k);
+		if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
+			if (wait_fd(c->server, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, c->q.delai) > 0) continue;
+			return TLS_DELAI;
+		}
+		return c->error ? TLS_CERTIFICAT : TLS_CANAL;
+	}
+	// ceinture : sans demande du programme, seul un resultat de verification parfait passe
+	if (!SSL_get0_peer_certificate(ssl) || (!c->q.ignore && SSL_get_verify_result(ssl) != X509_V_OK)) { c->error = BAD_CA; return TLS_CERTIFICAT; }
+	return TLS_OK;
+}
+// Fait passer les octets dans les deux sens sans jamais bloquer sur un seul ; rend quand la passerelle ferme.
+static void relay(Conn *c, SSL *ssl) {
+	char up[TLS_BLOC], down[1 + TLS_BLOC];
+	int nup = 0, ndown = 0;
+	int ended = 0; // TLS_FIN ou TLS_ERREUR : plus rien a lire du serveur
+	for (;;) {
+		int moved = 0;
+		short server = 0;
+		if (!nup) {
+			ssize_t k = recv(c->data, up, sizeof up, MSG_DONTWAIT);
+			if (!k || (k < 0 && errno != EAGAIN && errno != EINTR)) return;
+			if (k > 0) nup = k, moved = 1;
+		}
+		if (nup && ended != TLS_ERREUR) {
+			ERR_clear_error();
+			int k = SSL_write(ssl, up, nup);
+			if (k > 0) nup = 0, moved = 1;
+			else {
+				int e = SSL_get_error(ssl, k);
+				if (e == SSL_ERROR_WANT_READ) server |= POLLIN;
+				else if (e == SSL_ERROR_WANT_WRITE) server |= POLLOUT;
+				else { ended = TLS_ERREUR; down[0] = TLS_ERREUR; ndown = 1; moved = 1; }
+			}
+		}
+		if (!ndown && !ended) {
+			ERR_clear_error();
+			int k = SSL_read(ssl, down + 1, TLS_BLOC);
+			if (k > 0) down[0] = TLS_DONNEES, ndown = k + 1, moved = 1;
+			else {
+				int e = SSL_get_error(ssl, k);
+				if (e == SSL_ERROR_WANT_READ) server |= POLLIN;
+				else if (e == SSL_ERROR_WANT_WRITE) server |= POLLOUT;
+				else { // fin normale, ou fin sans au revoir ; tout le reste est une erreur
+					int clean = e == SSL_ERROR_ZERO_RETURN || (e == SSL_ERROR_SYSCALL ? !k || !errno : ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING);
+					ended = down[0] = clean ? TLS_FIN : TLS_ERREUR;
+					ndown = 1; moved = 1;
+				}
+			}
+		}
+		if (ndown) {
+			ssize_t k = send(c->data, down, ndown, MSG_DONTWAIT | MSG_NOSIGNAL);
+			if (k == ndown) ndown = 0, moved = 1;
+			else if (errno != EAGAIN && errno != EINTR) return;
+		}
+		if (moved) continue;
+		struct pollfd p[2] = {{c->data, (nup ? 0 : POLLIN) | (ndown ? POLLOUT : 0), 0}, {server ? c->server : -1, server, 0}};
+		if (poll(p, 2, -1) < 0 && errno != EINTR) return;
+		if (p[0].revents & (POLLHUP | POLLERR) && nup) return; // la passerelle est partie, le reste est perdu
+	}
+}
+static void *serve(void *arg) {
+	Conn *c = arg;
+	fcntl(c->server, F_SETFL, O_NONBLOCK);
+	SSL *ssl = ctx ? SSL_new(ctx) : NULL;
+	TlsReponse a = {ssl ? handshake(c, ssl) : TLS_CANAL, c->error};
+	if (send(c->data, &a, sizeof a, MSG_NOSIGNAL) == sizeof a && a.etat == TLS_OK) relay(c, ssl);
+	SSL_free(ssl);
+	close(c->server);
+	close(c->data);
+	free(c);
+	return NULL;
+}
+int main(void) {
+	// rien d'herite hors du controle : sinon un tube du programme resterait ouvert tant que ce processus vit
+	syscall(SYS_close_range, 4u, ~0u, 0u);
+	int null = open("/dev/null", O_RDWR);
+	if (null >= 0) { for (int i = 0; i < 3; i++) dup2(null, i); if (null > 3) close(null); }
+	ctx = SSL_CTX_new(TLS_client_method());
+	if (ctx) {
+		SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, verify_callback);
+		SSL_CTX_load_verify_locations(ctx, "/etc/ssl/certs/ca-certificates.crt", NULL);
+		const char *extra = getenv("PASSERELLE_CA");
+		if (extra) SSL_CTX_load_verify_locations(ctx, extra, NULL);
+	}
+	for (;;) {
+		Conn *c = calloc(1, sizeof *c);
+		if (!c) return 1;
+		int fds[2];
+		union { char b[CMSG_SPACE(sizeof fds)]; struct cmsghdr align; } u;
+		struct iovec v = {&c->q, sizeof c->q};
+		struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
+		ssize_t n = recvmsg(3, &m, MSG_CMSG_CLOEXEC);
+		if (n < 0 && errno == EINTR) { free(c); continue; }
+		struct cmsghdr *h = n > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+		if (n != sizeof c->q || !h || h->cmsg_type != SCM_RIGHTS || h->cmsg_len != CMSG_LEN(sizeof fds)) return 0; // la passerelle a fini
+		memcpy(fds, CMSG_DATA(h), sizeof fds);
+		c->server = fds[0];
+		c->data = fds[1];
+		c->q.hote[sizeof c->q.hote - 1] = 0;
+		pthread_t t;
+		if (pthread_create(&t, NULL, serve, c)) { close(c->server); close(c->data); free(c); }
+		else pthread_detach(t);
+	}
+}

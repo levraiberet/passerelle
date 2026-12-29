@@ -1,0 +1,58 @@
+# passerelle
+
+[![CI](https://github.com/levraiberet/passerelle/actions/workflows/ci.yml/badge.svg)](https://github.com/levraiberet/passerelle/actions/workflows/ci.yml)
+
+Runs Windows programs on Linux as ordinary processes. It is an independent implementation, not based on Wine, and contains no Microsoft file.
+
+```sh
+tar xzf passerelle-linux-x86_64.tar.gz
+./passerelle/passerelle program.exe arguments
+```
+
+> Experimental. Most Windows programs still need functions that are missing. If yours works with Wine, use Wine.
+
+## Why another one
+
+- **Small and self-contained.** Two static binaries of about 4 MB each (64-bit and 32-bit), no installation, no prefix to create, no server process. It runs on any x86-64 Linux, glibc or musl.
+- **Sandboxed by default.** A program sees its own folder, its `C:` drive and the files you pass to it. Your home directory, SSH keys and other processes are hidden with namespaces, and dangerous system calls are blocked with seccomp. No root needed.
+- **Checked against Windows.** On every commit, CI runs the same test programs on a real Windows and here, then compares the output line by line.
+
+The program's machine code runs directly on the CPU. The Windows functions it calls are written in C on top of Linux system calls.
+
+## What works
+
+| Tried | Result |
+|---|---|
+| 7-Zip, SQLite, ripgrep, jq, curl | work |
+| PuTTY | settings window and raw connections; SSH not tried |
+| NSIS 3.11 and Inno Setup 6.4 installers | install and uninstall |
+| WPF, WinForms on .NET 5+, Direct3D 12, drivers, anti-cheat | not supported |
+
+Windows need a Wayland session. They have only been tried on the [BeretOS](https://github.com/levraiberet/BeretOS) desktop so far, not on GNOME or KDE. OpenGL and Direct3D 9 to 11 are in the source but not in this build, because they need Mesa. The full list of tests is in [COMPATIBILITE.md](COMPATIBILITE.md) (in French).
+
+`passerelle --analyse program.exe` tells you, without running it, whether a program can work and what is missing.
+
+## Launch .exe files directly
+
+```sh
+echo ':exe:M::MZ::/usr/local/bin/passerelle:' | sudo tee /proc/sys/fs/binfmt_misc/register
+./program.exe
+```
+
+## Limits of the sandbox
+
+- Some distributions, such as recent Ubuntu, forbid unprivileged user namespaces. The program then runs without file isolation, and a warning says so.
+- The current directory is visible and writable, unless it is your home directory itself.
+- Network access is not filtered.
+
+Files are kept in `~/.passerelle/c`, the `C:` drive. Set `PASSERELLE_C` to use another folder.
+
+## Build
+
+`sh build.sh` needs Docker or Podman, nothing else. Test programs are in `essais/`; `essais/comparer.sh` compares any two systems.
+
+Code comments and messages are in French. Bug reports in English or French are welcome: please include the output of `--analyse`.
+
+## Licence
+
+[GPL-3.0](LICENSE). The Selawik and Fluent fonts have their own licences in `polices/`; JetBrains Mono is under the OFL. Windows is a trademark of Microsoft, which has no link with this project.

@@ -290,6 +290,7 @@ bool crt_putwc(FILE *f, wchar16 c) {
 }
 C(WFile *, __acrt_iob_func, unsigned i) { return &iob[i % 3]; }
 C(WFile *, __iob_func, void) { return iob; }
+C(WFile *, __p__iob, void) { return iob; } // msvcrt 32 bits : c'est elle qu'appellent les MinGW recents
 static WFile *wrap(FILE *f, const char *mode) {
 	if (!f) { seterr(); return NULL; }
 	// Les programmes MinGW verrouillent un flux avec la CRITICAL_SECTION que msvcrt place juste apres la FILE.
@@ -1191,7 +1192,13 @@ C_AS("ctime", char *, ctime32, const int *t) { int64_t v = *t; return c__ctime64
 typedef struct { int64_t t; uint16_t ms; int16_t tz, dst; } TimeB;
 C(void, _ftime64, TimeB *o) { struct timespec s; clock_gettime(CLOCK_REALTIME, &s); o->t = s.tv_sec; o->ms = s.tv_nsec / 1000000; o->tz = 0; o->dst = 0; }
 ALIAS(_ftime64_s, c__ftime64)
+#ifdef __i386__
+typedef struct { int32_t t; uint16_t ms; int16_t tz, dst; } TimeB32; // en 32 bits, _ftime garde une heure sur 32 bits
+C(void, _ftime32, TimeB32 *o) { TimeB b; c__ftime64(&b); *o = (TimeB32){(int32_t)b.t, b.ms, b.tz, b.dst}; }
+ALIAS(_ftime, c__ftime32)
+#else
 ALIAS(_ftime, c__ftime64)
+#endif
 static int c_timezone, c_daylight, c_dstbias;
 static char tz0[64] = "CET", tz1[64] = "CEST", *tzn[2] = {tz0, tz1};
 DATA("_timezone", c_timezone)
@@ -1201,6 +1208,12 @@ C(int *, __timezone, void) { return &c_timezone; }
 C(int *, __daylight, void) { return &c_daylight; }
 C(int *, __dstbias, void) { return &c_dstbias; }
 C(char **, __tzname, void) { return tzn; }
+C(int *, __p__timezone, void) { return &c_timezone; }
+C(int *, __p__daylight, void) { return &c_daylight; }
+C(int *, __p__dstbias, void) { return &c_dstbias; }
+C(char **, __p__tzname, void) { return tzn; }
+C(int, _ismbblead, unsigned c) { return 0; } // UTF-8 n'a pas d'octet de tete au sens des pages 932 a 950
+C(int, _ismbbtrail, unsigned c) { return 0; }
 C(void, _tzset, void) { tzset(); }
 ALIAS(tzset, c__tzset)
 C(int, _get_timezone, int *v) { *v = c_timezone; return 0; }

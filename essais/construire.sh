@@ -1,4 +1,4 @@
-#!/$B/sh
+#!/bin/sh
 # Sur le PC (MinGW, UCRT) : construit les programmes d'essai dans essais/bin.
 # CIBLE=i686 B=bin32 : la meme chose en 32 bits.
 cd "$(dirname "$0")" && B=${B:-bin} && mkdir -p "$B" || exit 1

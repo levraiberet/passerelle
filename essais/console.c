@@ -1,4 +1,5 @@
 // Essai console : C standard, fichiers, memoire, chaines larges, environnement.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,9 +23,9 @@ int main(int argc, char **argv) {
 	SetFilePointer(h, 4, 0, FILE_BEGIN); char r[8] = {0}; ReadFile(h, r, 3, &n, 0); printf("lu a 4: %s\n", r); CloseHandle(h);
 	WIN32_FIND_DATAW fd; HANDLE s = FindFirstFileW(L"C:\\Users\\beret\\Documents\\été\\*.bin", &fd);
 	if (s != INVALID_HANDLE_VALUE) { do printf("trouve %ls (%lu o)\n", fd.cFileName, fd.nFileSizeLow); while (FindNextFileW(s, &fd)); FindClose(s); }
-	char p[MAX_PATH]; GetModuleFileNameA(0, p, sizeof p); printf("exe: %s\n", p);
+	char p[MAX_PATH]; GetModuleFileNameA(0, p, sizeof p); printf("exe: %s\n", strrchr(p, '\\') + 1);
 	GetFullPathNameA("..\\x\\.\\y.txt", sizeof p, p, 0); printf("chemin complet ok: %s\n", strstr(p, "\\x\\y.txt") ? "oui" : p);
-	printf("env USERPROFILE=%s\n", getenv("USERPROFILE"));
+	printf("env USERPROFILE sous C:\\Users : %s\n", strncmp(getenv("USERPROFILE"), "C:\\Users\\", 9) ? "non" : "oui");
 	void *m = VirtualAlloc(0, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); memset(m, 7, 1 << 20);
 	DWORD old; VirtualProtect(m, 4096, PAGE_READONLY, &old); MEMORY_BASIC_INFORMATION mi; VirtualQuery(m, &mi, sizeof mi);
 	printf("memoire: ancien=%lx protection=%lx\n", old, mi.Protect); VirtualFree(m, 0, MEM_RELEASE);
@@ -37,6 +38,7 @@ int main(int argc, char **argv) {
 	HMODULE crt = LoadLibraryA("msvcrt.dll");
 	int (*sp)(char *, const char *, ...) = (void *)GetProcAddress(crt, "sprintf");
 	double (*arrondi)(double) = (void *)GetProcAddress(crt, "round"), (*lire)(const char *) = (void *)GetProcAddress(crt, "atof");
+	if (!arrondi) arrondi = round; // absente de la msvcrt de Windows
 	char x[128];
 	sp(x, "%.0f %.3f %.17g", arrondi(9.5), lire("3.14159"), lire("0.1"));
 	printf("x87 : %s\n", x);

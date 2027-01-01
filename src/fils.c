@@ -607,11 +607,34 @@ W(BOOL, SwitchToThread, void) { sched_yield(); return 1; }
 static __thread Obj *self_obj;
 static __thread HANDLE self_h;
 static pthread_mutex_t threads = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { DWORD (WINAPI *fn)(void *); void *arg; unsigned (WINAPI *crt)(void *); Obj *o; HANDLE h; void *stack; size_t size; _Atomic uint32_t suspend, started; } Start;
+typedef struct Start { DWORD (WINAPI *fn)(void *); void *arg; unsigned (WINAPI *crt)(void *); Obj *o; HANDLE h; void *stack; size_t size; _Atomic uint32_t suspend, started; uint32_t tid, no; Teb *teb; _Atomic bool lache; struct Start *suite; } Start; // lache : le createur ne le lit plus
 Obj *current_thread_obj(void) {
 	if (!self_obj) { self_obj = obj_new(H_THREAD, &self_h); self_obj->tid = teb()->tid; self_obj->teb = teb(); }
 	return self_obj;
 }
+// Fils termines : leur pile et leur TEB resservent au suivant, une fois que le noyau ne connait plus le fil.
+static Start *finis;
+static int nfinis;
+static bool parti(const Start *s) { return syscall(SYS_tgkill, getpid(), s->tid, 0) < 0 && errno == ESRCH; }
+static void rendre_teb(Teb *t) {
+	if (!t) return;
+	for (int i = 0; i < 64; i++) free(t->tls[i]);
+	free(t->tls); free(t->expansion); free(t);
+}
+// Sous « threads ». Rend une pile de cette taille, deja protegee, ou NULL ; au-dela de 8 en reserve, les autres sont rendues au noyau.
+static void *pile_libre(size_t size) {
+	void *pile = NULL;
+	for (Start **p = &finis, *s; (s = *p);) {
+		bool sert = !pile && s->size == size;
+		if ((!sert && nfinis <= 8) || !s->lache || !parti(s)) { p = &s->suite; continue; }
+		*p = s->suite; nfinis--;
+		rendre_teb(s->teb);
+		if (sert) pile = s->stack; else munmap((char *)s->stack - 0x1000, s->size + 0x1000);
+		free(s);
+	}
+	return pile;
+}
+static __thread Start *mon_depart;
 static __attribute__((noreturn)) void thread_end(uint32_t code) {
 	fls_thread_exit();
 	pe_notify(3); // DLL_THREAD_DETACH
@@ -622,6 +645,17 @@ static __attribute__((noreturn)) void thread_end(uint32_t code) {
 		pthread_mutex_unlock(&wl);
 		wake_all();
 	}
+	heap_thread_exit();
+	stack_t alt, non = {.ss_flags = SS_DISABLE};
+	if (!sigaltstack(NULL, &alt) && !(alt.ss_flags & SS_DISABLE) && !sigaltstack(&non, NULL)) free(alt.ss_sp); // celle de seh_thread_init
+	if (mon_depart) {
+		mon_depart->tid = teb()->tid; mon_depart->teb = teb();
+		self_obj->teb = NULL; self_obj->data = NULL;
+		obj_lache(self_obj);
+		pthread_mutex_lock(&threads);
+		mon_depart->suite = finis; finis = mon_depart; nfinis++;
+		pthread_mutex_unlock(&threads);
+	}
 	pthread_exit(NULL);
 }
 static void *thread_main(void *p) {
@@ -629,7 +663,8 @@ static void *thread_main(void *p) {
 	teb_setup(s->stack, (char *)s->stack + s->size);
 	seh_thread_init();
 	self_obj = s->o;
-	s->o->tid = teb()->tid; s->o->teb = teb();
+	mon_depart = s;
+	s->no = s->o->tid = teb()->tid; s->o->teb = teb();
 	s->started = 1;
 	futex(&s->started, FUTEX_WAKE, 1, NULL);
 	while (s->suspend) futex(&s->suspend, FUTEX_WAIT, 1, NULL);
@@ -637,7 +672,6 @@ static void *thread_main(void *p) {
 	pe_notify(2); // DLL_THREAD_ATTACH
 	thread_end(s->fn(s->arg));
 }
-static Start *starts[1024];
 HANDLE thread_create(size_t stack, void *fn, void *arg, DWORD flags, DWORD *tid) {
 	Start *s = calloc(1, sizeof *s);
 	HANDLE h;
@@ -652,10 +686,15 @@ HANDLE thread_create(size_t stack, void *fn, void *arg, DWORD flags, DWORD *tid)
 	if (s->size < 1 << 20) s->size = 1 << 20;
 	if (s->size > 1 << 28) s->size = 1 << 28;
 	s->size = (s->size + 0x1ffff) & ~0xffffull;
-	uint8_t *m = mmap(NULL, s->size + 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (m == MAP_FAILED) { SETERR(8); return NULL; }
-	mprotect(m, 0x1000, PROT_NONE); // page de garde
-	s->stack = m + 0x1000;
+	pthread_mutex_lock(&threads);
+	s->stack = pile_libre(s->size);
+	pthread_mutex_unlock(&threads);
+	if (!s->stack) {
+		uint8_t *m = mmap(NULL, s->size + 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (m == MAP_FAILED) { SETERR(8); return NULL; }
+		mprotect(m, 0x1000, PROT_NONE); // page de garde
+		s->stack = m + 0x1000;
+	}
 	pthread_attr_t a;
 	pthread_attr_init(&a);
 	pthread_attr_setstack(&a, s->stack, s->size);
@@ -663,12 +702,12 @@ HANDLE thread_create(size_t stack, void *fn, void *arg, DWORD flags, DWORD *tid)
 	pthread_t t;
 	pthread_mutex_lock(&threads);
 	int r = pthread_create(&t, &a, thread_main, s);
-	for (int i = 0; i < 1024; i++) if (!starts[i]) { starts[i] = s; break; }
 	pthread_mutex_unlock(&threads);
 	pthread_attr_destroy(&a);
 	if (r) { SETERR(8); return NULL; }
 	while (!s->started) futex(&s->started, FUTEX_WAIT, 0, NULL);
-	if (tid) *tid = o->tid;
+	if (tid) *tid = s->no;
+	s->lache = true;
 	return h;
 }
 W(HANDLE, CreateThread, void *sa, size_t stack, void *fn, void *arg, DWORD flags, DWORD *tid) { (void)sa; return thread_create(stack, fn, arg, flags, tid); }

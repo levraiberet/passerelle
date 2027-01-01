@@ -1,5 +1,6 @@
 // kernel32 / ntdll : processus, modules, memoire. Traduction directe en appels Linux, aucun serveur.
 #include "noyau.h"
+#include "vite.h"
 #ifdef __i386__
 #include <asm/ldt.h>
 #endif
@@ -326,23 +327,106 @@ ALIAS(GetStartupInfoA, w_GetStartupInfoW)
 // --- memoire -----------------------------------------------------------------------
 typedef struct { uint64_t size, magic; } Head;
 #define MAGIC 0x7061737365524c31ull
+// Tas des programmes. Jusqu'a 32 Kio, chaque fil sert ses blocs sans verrou ; les surplus passent d'un fil a l'autre par lots.
+// Au-dela, le malloc de la libc. Un bloc rendu a un magic different : une double liberation reste sans effet.
+enum { CLASSES = 85, PETIT = 32768, ZONE = 256 << 10 };
+static inline unsigned classe(size_t n) { // par 16 octets jusqu'a 1 Kio, puis quatre tailles par puissance de deux
+	if (n <= 1024) return n ? (n + 15) >> 4 : 1;
+	unsigned e = 31 - __builtin_clz((uint32_t)n - 1);
+	return 65 + (e - 10) * 4 + (((uint32_t)n - 1) >> (e - 2) & 3);
+}
+static inline size_t place(unsigned k) { return k < 65 ? k * 16 : (size_t)(5 + ((k - 65) & 3)) << (8 + ((k - 65) >> 2)); }
+static inline unsigned lot(unsigned k) { size_t n = 32768 / place(k); return n > 32 ? 32 : n < 2 ? 2 : n; }
+typedef struct Zone { struct Zone *suite; uint8_t *fin; } Zone; // reste d'une zone, garde au debut de ce reste
+static __thread struct { Head *tete[CLASSES]; uint8_t nb[CLASSES]; uint8_t *libre, *fin; } cache;
+static struct { _Alignas(64) _Atomic int pris; Head *lots; } commun[CLASSES + 1]; // la derniere case garde les zones
+static void prendre(_Atomic int *v) { for (int i = 0; atomic_exchange_explicit(v, 1, memory_order_acquire); i++) if (i & 63) __builtin_ia32_pause(); else if (i) sched_yield(); }
+static void lacher(_Atomic int *v) { atomic_store_explicit(v, 0, memory_order_release); }
+#define SUITE(h) (*(Head **)&(h)->size)  // bloc suivant du lot
+#define LOT(h) (*(Head **)&(h)->magic)   // lot suivant, dans le premier bloc d'un lot
+static __attribute__((noinline)) Head *remplir(unsigned k) {
+	if (commun[k].lots) {
+		prendre(&commun[k].pris);
+		Head *h = commun[k].lots;
+		if (h) commun[k].lots = LOT(h);
+		lacher(&commun[k].pris);
+		if (h) { cache.tete[k] = SUITE(h); for (Head *x = cache.tete[k]; x; x = SUITE(x)) cache.nb[k]++; return h; }
+	}
+	size_t n = place(k) + 16;
+	if ((size_t)(cache.fin - cache.libre) < n) {
+		prendre(&commun[CLASSES].pris);
+		Zone *z = (Zone *)commun[CLASSES].lots;
+		if (z) commun[CLASSES].lots = (Head *)z->suite;
+		lacher(&commun[CLASSES].pris);
+		if (z && (size_t)(z->fin - (uint8_t *)z) >= n) { cache.libre = (uint8_t *)z; cache.fin = z->fin; }
+		else {
+			uint8_t *m = mmap(NULL, ZONE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			if (m == MAP_FAILED) return NULL;
+			cache.libre = m; cache.fin = m + ZONE;
+		}
+	}
+	Head *h = (Head *)cache.libre;
+	cache.libre += n;
+	return h;
+}
 void *heap_alloc(size_t n, bool zero) {
-	if (n > 1ull << 40) return NULL;
-	Head *h = zero ? calloc(1, n + 16) : malloc(n + 16);
-	if (!h) return NULL;
+	Head *h;
+	if (n <= PETIT) {
+		unsigned k = classe(n);
+		if ((h = cache.tete[k])) { cache.tete[k] = SUITE(h); cache.nb[k]--; }
+		else if (!(h = remplir(k))) return NULL;
+		if (zero) v_memset(h + 1, 0, n);
+	} else if (n > 1ull << 40 || !(h = zero ? calloc(1, n + 16) : malloc(n + 16))) return NULL;
 	h->size = n; h->magic = MAGIC;
 	return h + 1;
 }
 static Head *head(const void *p) { Head *h = (Head *)p - 1; return h->magic == MAGIC ? h : NULL; }
-void heap_free(void *p) { Head *h = p ? head(p) : NULL; if (h) { h->magic = 0; free(h); } }
+static void donner(unsigned k, unsigned n) { // n blocs du fil vers le pot commun
+	Head *h = cache.tete[k], *x = h;
+	for (unsigned i = 1; i < n; i++) x = SUITE(x);
+	cache.tete[k] = SUITE(x); cache.nb[k] -= n;
+	h->magic = 0; x->size = 0;
+	prendre(&commun[k].pris);
+	LOT(h) = commun[k].lots; commun[k].lots = h;
+	lacher(&commun[k].pris);
+}
+void heap_free(void *p) {
+	Head *h = p ? head(p) : NULL;
+	if (!h) return;
+	size_t n = h->size;
+	h->magic = 0;
+	if (n > PETIT) { free(h); return; }
+	unsigned k = classe(n);
+	h->size = 0; SUITE(h) = cache.tete[k];
+	cache.tete[k] = h;
+	if (++cache.nb[k] >= 2 * lot(k)) donner(k, lot(k));
+}
+void heap_thread_exit(void) {
+	for (unsigned k = 1; k < CLASSES; k++) if (cache.nb[k]) donner(k, cache.nb[k]);
+	if ((size_t)(cache.fin - cache.libre) >= sizeof(Zone)) {
+		Zone *z = (Zone *)cache.libre;
+		z->fin = cache.fin;
+		prendre(&commun[CLASSES].pris);
+		z->suite = (Zone *)commun[CLASSES].lots; commun[CLASSES].lots = (Head *)z;
+		lacher(&commun[CLASSES].pris);
+	}
+	cache.libre = cache.fin = NULL;
+}
 size_t heap_size(const void *p) { Head *h = p ? head(p) : NULL; return h ? h->size : (size_t)-1; }
 void *heap_realloc(void *p, size_t n, bool zero) {
 	if (!p) return heap_alloc(n, zero);
 	Head *h = head(p);
 	if (!h || n > 1ull << 40) return NULL;
 	size_t old = h->size;
-	h = realloc(h, n + 16);
-	if (!h) return NULL;
+	if (n > PETIT && old > PETIT) {
+		if (!(h = realloc(h, n + 16))) return NULL;
+	} else if (n > PETIT || old > PETIT || classe(n) != classe(old)) {
+		void *q = heap_alloc(n, false);
+		if (!q) return NULL;
+		v_memmove(q, p, n < old ? n : old);
+		heap_free(p);
+		h = (Head *)q - 1;
+	}
 	h->size = n;
 	if (zero && n > old) memset((char *)(h + 1) + old, 0, n - old);
 	return h + 1;
@@ -403,18 +487,24 @@ static Region *region(const void *a) {
 	for (int i = 0; i < nregs; i++) if ((uint8_t *)a >= regs[i].base && (uint8_t *)a < regs[i].base + regs[i].size) return &regs[i];
 	return NULL;
 }
-static void *reserve(void *want, size_t size) {
+static uint8_t *dessous; // la zone libre suivante est sans doute juste sous cette adresse : un seul appel au noyau au lieu de quatre
+static void *reserve(void *want, size_t size, int prot) {
 	if (want) {
-		void *p = mmap(want, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+		void *p = mmap(want, size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 		if (p != want) { if (p != MAP_FAILED) munmap(p, size); return NULL; }
 		return p;
 	}
-	uint8_t *p = mmap(NULL, size + 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if ((uintptr_t)dessous > size + 0x1000000) {
+		uint8_t *v = (uint8_t *)((uintptr_t)(dessous - size) & ~(uintptr_t)0xffff), *p = mmap(v, size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (p != MAP_FAILED && !((uintptr_t)p & 0xffff)) return dessous = p;
+		if (p != MAP_FAILED) munmap(p, size);
+	}
+	uint8_t *p = mmap(NULL, size + 0x10000, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (p == MAP_FAILED) return NULL;
 	uint8_t *a = (uint8_t *)(((uintptr_t)p + 0xffff) & ~0xffffull);
 	if (a > p) munmap(p, a - p);
 	if (p + 0x10000 > a) munmap(a + size, p + 0x10000 - a);
-	return a;
+	return dessous = a;
 }
 void *virtual_alloc(void *addr, size_t size, uint32_t type, uint32_t prot) {
 	if (!size || size > 1ull << 40) { SETERR(87); return NULL; }
@@ -424,13 +514,14 @@ void *virtual_alloc(void *addr, size_t size, uint32_t type, uint32_t prot) {
 	Region *r = addr ? region(a) : NULL;
 	if (!r) {
 		if (addr) a = (uint8_t *)((uintptr_t)a & ~0xffffull);
-		uint8_t *b = reserve(a, size);
+		uint8_t *b = reserve(a, size, type & 0x1000 ? prot_of(prot) : PROT_NONE);
 		if (!b) goto fail;
 		regs = realloc(regs, (nregs + 1) * sizeof *regs);
 		r = &regs[nregs++];
 		*r = (Region){b, size, prot, calloc(1, size / 4096), false};
 		a = b;
-		if (!(type & 0x1000)) goto done; // MEM_RESERVE seul
+		if (type & 0x1000) memset(r->page, code_of(prot), size / 4096); // sinon MEM_RESERVE seul
+		goto done;
 	} else if (!(type & 0x1000) || a + size > r->base + r->size) goto fail;
 	if (mprotect(a, size, prot_of(prot))) goto fail;
 	memset(r->page + (a - r->base) / 4096, code_of(prot), size / 4096);
@@ -450,7 +541,7 @@ W(BOOL, VirtualFree, void *a, size_t n, DWORD type) {
 	Region *r = region(a);
 	BOOL ok = r != NULL;
 	if (r && type & 0x8000) { // MEM_RELEASE
-		if (a == r->base && !r->mapped) { munmap(r->base, r->size); free(r->page); *r = regs[--nregs]; }
+		if (a == r->base && !r->mapped) { munmap(r->base, r->size); dessous = (uint8_t *)(((uintptr_t)r->base + r->size + 0xffff) & ~(uintptr_t)0xffff); free(r->page); *r = regs[--nregs]; }
 		else ok = 0;
 	} else if (r) {
 		uint8_t *p = (uint8_t *)((uintptr_t)a & ~0xfffull);
@@ -664,7 +755,6 @@ W(DWORD, RtlGetLastWin32Error, void) { return teb()->last_error; }
 W(DWORD, SetErrorMode, DWORD m) { (void)m; return 0; }
 W(DWORD, GetErrorMode, void) { return 0; }
 W(BOOL, SetThreadErrorMode, DWORD m, DWORD *o) { (void)m; if (o) *o = 0; return 1; }
-W(DWORD, RtlNtStatusToDosError, long s) { return s ? 31 : 0; }
 static const char *error_text(uint32_t e) {
 	static const struct { uint32_t e; const char *s; } t[] = {{0, "Operation reussie."}, {2, "Le fichier specifie est introuvable."}, {3, "Le chemin specifie est introuvable."}, {5, "Acces refuse."}, {6, "Descripteur non valide."}, {8, "Memoire insuffisante."}, {32, "Le fichier est utilise par un autre processus."}, {87, "Parametre incorrect."}, {112, "Espace insuffisant sur le disque."}, {183, "Un fichier existe deja."}};
 	for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (t[i].e == e) return t[i].s;

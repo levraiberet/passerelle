@@ -271,7 +271,7 @@ int bac_enferme(bool child, const char *exe, int argc, char **argv, const char *
 	if (!geteuid()) { // espace d'un seul utilisateur : les droits qui ont servi a monter les dossiers sont rendus
 		struct { uint32_t version; int pid; } h = {0x20080522, 0};
 		struct { uint32_t effectif, permis, herite; } z[2] = {0};
-		for (int k = 0; k < 64; k++) prctl(PR_CAPBSET_DROP, k, 0, 0, 0);
+		for (int k = 0; k < 64 && !prctl(PR_CAPBSET_DROP, k, 0, 0, 0); k++) {}
 		if (syscall(SYS_capset, &h, z)) return -1;
 	}
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return -1;

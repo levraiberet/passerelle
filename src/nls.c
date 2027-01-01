@@ -2,6 +2,7 @@
 // codes et fuseaux horaires. Les noms des jours et des mois viennent de langue.c (partage avec la bibliotheque C) ; le reste
 // de nlstab.h (essais/nls_tables.py).
 #include "noyau.h"
+#include "vite.h"
 #include "langue.h"
 #include "nlstab.h"
 #include <time.h>
@@ -766,6 +767,8 @@ static const uint16_t *page_high(unsigned cp) {
 static bool utf_page(unsigned cp) { return cp <= 3 || cp == 65001; } // la page « ANSI » de la passerelle est l'UTF-8
 static bool valid_u8(const uint8_t *s, int n) {
 	for (int i = 0; i < n;) {
+		while (i + 16 <= n && !_mm_movemask_epi8(LD(s + i))) i += 16;
+		if (i == n) break;
 		uint32_t c = s[i++], m;
 		if (c < 0x80) continue;
 		int k = c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : 0;

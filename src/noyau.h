@@ -25,6 +25,7 @@ typedef struct Obj {
 Obj *obj_new(int type, HANDLE *h);
 Obj *obj_get(HANDLE h, int type); // type 0 : quelconque
 BOOL obj_close(HANDLE h);
+void obj_lache(Obj *o); // rend une reference prise sans poignee
 HANDLE handle_fd(int fd, uint32_t access);
 int handle_to_fd(HANDLE h);
 HANDLE spawn_line(const char *app, const char *cmd, const char *env, int in, int out); // fils.c
@@ -50,6 +51,7 @@ bool dir_watch_cancel(Obj *o);
 void *heap_alloc(size_t n, bool zero);
 void *heap_realloc(void *p, size_t n, bool zero);
 void heap_free(void *p);
+void heap_thread_exit(void); // rend les blocs gardes par ce fil
 size_t heap_size(const void *p);
 void *virtual_alloc(void *addr, size_t size, uint32_t type, uint32_t prot);
 void *map_view(int fd, uint32_t prot, uint64_t off, size_t size);

@@ -86,19 +86,59 @@ jobs:
           PASSERELLE=$PWD/passerelle/passerelle bash essais/comparer.sh lancer a/windows/essais/bin32 here32
           LIGNES=40 bash essais/comparer.sh diff a/windows/reference32 here32
 
-  # A tag publishes the archive that has just passed every check above.
+  # The action and the image, as a user would call them.
+  package:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: a
+      - uses: ./
+        id: passerelle
+        with:
+          archive: a/passerelle-linux-x86_64/passerelle-linux-x86_64.tar.gz
+      - name: Action
+        run: |
+          cd a/windows/essais/bin && chmod +x go.exe
+          ./go.exe | tee ~/go.txt
+          passerelle go.exe | diff ~/go.txt -
+          grep -q '^fin true true' ~/go.txt
+      - name: Image
+        run: |
+          mkdir dist && tar xzf a/passerelle-linux-x86_64/passerelle-linux-x86_64.tar.gz -C dist
+          docker build -t passerelle .
+          docker run --rm -v "$PWD/a/windows/essais/bin:/work:ro" passerelle go.exe | diff ~/go.txt -
+          docker run --rm -v "$PWD/a/windows/essais/bin32:/work:ro" passerelle go.exe | diff ~/go.txt -
+      - name: The action installs the version being released
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          grep -qx "    default: $GITHUB_REF_NAME" action.yml
+
+  # A tag publishes the archive and the image that have just passed every check above.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: compare
+    needs: [compare, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: passerelle-linux-x86_64
       - run: |
           sha256sum passerelle-linux-x86_64.tar.gz > passerelle-linux-x86_64.tar.gz.sha256
           gh release create "$GITHUB_REF_NAME" passerelle-linux-x86_64.tar.gz* --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          I=ghcr.io/$GITHUB_REPOSITORY
+          mkdir dist && tar xzf passerelle-linux-x86_64.tar.gz -C dist
+          docker build -t "$I:${GITHUB_REF_NAME#v}" -t "$I:latest" .
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$I"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,18 +1,27 @@
 // UTF-16 <-> UTF-8 (la page de codes "ANSI" des programmes est UTF-8), chemins Windows <-> Linux, environnement.
 #include "passe.h"
+#include "vite.h"
 #include <dirent.h>
 
 char c_root[512];
 char **envv;
 int nenv;
 
-size_t wlen(const wchar16 *s) { size_t n = 0; while (s[n]) n++; return n; }
+size_t wlen(const wchar16 *s) { return v_wcslen(s); }
 // n < 0 : jusqu'au zero. cap = 0 : calcule seulement la place. Le zero final est ajoute s'il y a la place, jamais compte.
 int u16_to_u8(const wchar16 *in, int n, char *out, int cap) {
 	if (n < 0) n = wlen(in);
 	int o = 0;
 	for (int i = 0; i < n; i++) {
 		uint32_t c = in[i];
+		if (c < 0x80 && i + 16 <= n && (!cap || o + 16 <= cap)) { // 16 caracteres ASCII d'un coup
+			__m128i x = LD(in + i), y = LD(in + i + 8);
+			if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(_mm_or_si128(x, y), _mm_set1_epi16((short)0xff80)), _mm_setzero_si128())) == 0xffff) {
+				if (cap) ST(out + o, _mm_packus_epi16(x, y));
+				o += 16; i += 15;
+				continue;
+			}
+		}
 		if (c >= 0xd800 && c < 0xdc00 && i + 1 < n && in[i + 1] >= 0xdc00 && in[i + 1] < 0xe000) c = 0x10000 + ((c - 0xd800) << 10) + (in[++i] - 0xdc00);
 		char b[4];
 		int k = 1;
@@ -32,6 +41,14 @@ int u8_to_u16(const char *in, int n, wchar16 *out, int cap) {
 	const uint8_t *s = (const uint8_t *)in;
 	int o = 0;
 	for (int i = 0; i < n;) {
+		if (s[i] < 0x80 && i + 16 <= n && (!cap || o + 16 <= cap)) {
+			__m128i x = LD(s + i);
+			if (!_mm_movemask_epi8(x)) {
+				if (cap) { ST(out + o, _mm_unpacklo_epi8(x, _mm_setzero_si128())); ST(out + o + 8, _mm_unpackhi_epi8(x, _mm_setzero_si128())); }
+				o += 16; i += 16;
+				continue;
+			}
+		}
 		uint32_t c = s[i++];
 		int k = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
 		if (k) {
@@ -92,6 +109,7 @@ static void fix_case(char *p) {
 // C:\ -> dossier de l'utilisateur, Z:\ -> racine Linux. Les chemins "/..." existants restent des chemins Linux.
 void win2lin(const char *w, char *out, size_t n) {
 	if (!strncmp(w, "\\\\?\\", 4) || !strncmp(w, "\\??\\", 4)) w += 4;
+	else if (!strncmp(w, "\\\\.\\", 4) && ((w[4] && w[5] == ':') || !strcasecmp(w + 4, "nul") || !strcasecmp(w + 4, "con"))) w += 4;
 	const char *root = "";
 	if (w[0] && w[1] == ':') {
 		if ((w[0] | 32) == 'z') root = "";

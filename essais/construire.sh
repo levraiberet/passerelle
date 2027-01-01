@@ -13,4 +13,8 @@ $G -O2 -static -D_WIN32_WINNT=0x0A00 -o $B/lance.exe lance.c && $G -O2 -static -
 $G -O2 -static -D_WIN32_WINNT=0x0A00 -o $B/web.exe web.c -lwinhttp && $G -O2 -static -D_WIN32_WINNT=0x0A00 -o $B/webinet.exe webinet.c -lwininet
 $G -O2 -static -o $B/delphi.exe delphi.c -lgdi32
 $G -O2 -static -o $B/attente.exe attente.c && $G -O2 -static -o $B/fuite.exe fuite.c
+$G -O2 -static -o $B/fils2.exe fils2.c -lpsapi && $G -O2 -static -o $B/vitesse.exe vitesse.c
+$G -O2 -static -o $B/ntfichiers.exe ntfichiers.c && $G -O2 -static -o $B/chemins.exe chemins.c
+# Go, s'il est la : sa bibliotheque standard parle beaucoup a ntdll, ws2_32 et crypt32
+! command -v go > /dev/null || (cd go && CGO_ENABLED=0 GOOS=windows GOARCH=$([ "$X" = i686-w64-mingw32 ] && echo 386 || echo amd64) go build -trimpath -o "../$B/go.exe" .)
 ls -l "$B"

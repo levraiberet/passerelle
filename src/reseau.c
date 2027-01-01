@@ -8,9 +8,12 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <netpacket/packet.h>
 
 typedef uintptr_t Sock;
 static int wsa_of(int e) {
@@ -383,6 +386,55 @@ static int connect_step(Op *op) {
 	}
 	return send_step(op);
 }
+// Envoi d'un fichier, avec un debut et une fin en memoire (iov 0 et 1). addr_room : descripteur du fichier, a nous.
+static int file_step(Op *op) {
+	const struct { uintptr_t status, high; uint32_t off, offh; } *v = op->ov;
+	char buf[65536];
+	size_t h = op->iov[0].iov_len, f = op->want_bytes, t = op->iov[1].iov_len;
+	while (op->bytes < h + f + t) {
+		size_t at = op->bytes;
+		const char *p = buf;
+		ssize_t n;
+		if (at < h) { p = (char *)op->iov[0].iov_base + at; n = h - at; }
+		else if (at >= h + f) { p = (char *)op->iov[1].iov_base + (at - h - f); n = h + f + t - at; }
+		else {
+			size_t left = h + f - at;
+			n = pread(op->addr_room, buf, left < sizeof buf ? left : sizeof buf, (off_t)(v->off | (uint64_t)v->offh << 32) + (at - h));
+			if (n <= 0) { op->status = n ? nt_of_errno(errno) : 0xc0000011; return 1; } // fichier raccourci entre-temps
+		}
+		ssize_t r = send(op->it.fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (r < 0) { if (errno == EAGAIN) return 0; if (errno == EINTR) continue; op->status = nt_of_errno(errno); return 1; }
+		op->bytes += r;
+	}
+	if (op->flags & 1) shutdown(op->it.fd, SHUT_WR); // TF_DISCONNECT
+	return 1;
+}
+static void file_done(Op *op) { close(op->addr_room); }
+W(BOOL, TransmitFile, Sock s, HANDLE file, DWORD n, DWORD each, void *ov, const void *bufs, DWORD flags) {
+	const struct { void *head; uint32_t nhead; void *tail; uint32_t ntail; } *b = bufs;
+	struct { uintptr_t status, high; uint32_t off, offh; HANDLE event; } now = {0};
+	int fd = fdof(s), f = file ? handle_to_fd(file) : -1;
+	struct stat st = {0};
+	if (fd < 0) return 0;
+	if (file && (f < 0 || fstat(f, &st))) { SETERR(6); return 0; }
+	if (file && !S_ISREG(st.st_mode)) { SETERR(87); return 0; }
+	off_t from = ov ? (off_t)(((uint32_t *)((uintptr_t *)ov + 2))[0] | (uint64_t)((uint32_t *)((uintptr_t *)ov + 2))[1] << 32) : file ? lseek(f, 0, SEEK_CUR) : 0;
+	off_t left = st.st_size > from ? st.st_size - from : 0;
+	if (n && n < left) left = n;
+	if (left > 0x7ffffffe) left = 0x7ffffffe;
+	Op one = {0}, *op = ov ? aio_op((HANDLE)s, fd, ov, POLLOUT, file_step) : &one;
+	if (b) { op->iov[0] = (struct iovec){b->head, b->head ? b->nhead : 0}; op->iov[1] = (struct iovec){b->tail, b->tail ? b->ntail : 0}; }
+	op->want_bytes = left; op->flags = flags;
+	op->addr_room = file ? fcntl(f, F_DUPFD_CLOEXEC, 3) : open("/dev/null", O_RDONLY | O_CLOEXEC);
+	if (ov) { op->done = file_done; return !start(op, NULL); }
+	now.off = from; now.offh = (uint64_t)from >> 32;
+	op->ov = &now; op->it.fd = fd;
+	while (!file_step(op)) { struct pollfd p = {fd, POLLOUT, 0}; poll(&p, 1, -1); }
+	file_done(op);
+	if (file) lseek(f, from + left, SEEK_SET);
+	if (op->status) { SETERR(wsa_win(win_of_nt(op->status))); return 0; }
+	return 1;
+}
 static WINAPI BOOL connect_ex(Sock s, const void *a, int n, const void *data, DWORD len, DWORD *sent, void *ov) {
 	int fd = fdof(s);
 	if (fd < 0) return 0;
@@ -466,7 +518,7 @@ W(int, WSAIoctl, Sock s, DWORD code, void *in, DWORD ni, void *out, DWORD no, DW
 	DWORD n = 0;
 	if (code == 0xc8000006 && ni >= 16 && no >= sizeof(void *)) { // fonctions d'extension de mswsock, par leur GUID
 		uint32_t g = *(const uint32_t *)in;
-		void *f = g == 0xb5367df1 ? (void *)accept_ex : g == 0xb5367df2 ? (void *)accept_addrs : g == 0x25a207b9 ? (void *)connect_ex : g == 0x7fda2e11 ? (void *)disconnect_ex : NULL;
+		void *f = g == 0xb5367df0 ? (void *)w_TransmitFile : g == 0xb5367df1 ? (void *)accept_ex : g == 0xb5367df2 ? (void *)accept_addrs : g == 0x25a207b9 ? (void *)connect_ex : g == 0x7fda2e11 ? (void *)disconnect_ex : NULL;
 		if (!f) { SETERR(10045); return -1; }
 		memcpy(out, &f, n = sizeof f);
 	} else if (code == 0x8004667e && ni >= 4) return w_ioctlsocket(s, code, in);
@@ -616,15 +668,6 @@ static WINAPI unsigned ldap_no(void) { return 0x51; }
 EXPORT("ldap_bind_s", ldap_no) EXPORT("ldap_simple_bind_s", ldap_no) EXPORT("ldap_search_s", ldap_no) EXPORT("ldap_set_option", ldap_no) EXPORT("ldap_unbind_s", ldap_no) EXPORT("ldap_msgfree", ldap_no) EXPORT("ber_free", ldap_no) EXPORT("ldap_memfree", ldap_no) EXPORT("ldap_value_free_len", ldap_no)
 static WINAPI void *ldap_null(void) { return NULL; }
 EXPORT("ldap_first_entry", ldap_null) EXPORT("ldap_next_entry", ldap_null) EXPORT("ldap_first_attribute", ldap_null) EXPORT("ldap_next_attribute", ldap_null) EXPORT("ldap_get_dn", ldap_null) EXPORT("ldap_get_values_len", ldap_null) EXPORT("ldap_err2string", ldap_null)
-W(void *, CertOpenStore, const char *p, DWORD e, void *h, DWORD f, const void *arg) { SETERR(50); return NULL; }
-W(void *, CertOpenSystemStoreA, void *h, const char *n) { SETERR(50); return NULL; }
-W(void *, CertOpenSystemStoreW, void *h, const wchar16 *n) { SETERR(50); return NULL; }
-W(BOOL, CertCloseStore, void *s, DWORD f) { return 1; }
-W(void *, CertEnumCertificatesInStore, void *s, void *prev) { return NULL; }
-W(BOOL, CertFreeCertificateContext, void *c) { return 1; }
-W(BOOL, CertGetEnhancedKeyUsage, void *c, DWORD f, void *u, DWORD *n) { SETERR(50); return 0; }
-W(BOOL, CertGetIntendedKeyUsage, DWORD e, void *info, uint8_t *u, DWORD n) { return 0; }
-W(DWORD, CertGetNameStringA, void *c, DWORD t, DWORD f, void *p, char *out, DWORD n) { if (out && n) *out = 0; return 1; }
 // Schannel absent : une table dont chaque fonction repond "non pris en charge" (curl s'initialise et se sert de sa propre TLS).
 static WINAPI long sec_no(void) { return (long)0x80090302; }
 static void *sec_table[64];
@@ -633,3 +676,138 @@ W(void *, InitSecurityInterfaceA, void) { return sec(); }
 W(void *, InitSecurityInterfaceW, void) { return sec(); }
 W(int, IdnToAscii, DWORD f, const wchar16 *s, int n, wchar16 *out, int cap) { if (n < 0) n = wlen(s) + 1; if (!cap) return n; if (n > cap) { SETERR(122); return 0; } memcpy(out, s, n * 2); return n; }
 ALIAS(IdnToUnicode, w_IdnToAscii)
+
+// --- protocoles et cartes reseau --------------------------------------------------------------
+typedef struct { uint32_t service[4], provider; uint8_t id[16]; uint32_t catalog; int len; uint32_t chain[7]; int version, family, max, min, type, proto, proto_max, big_endian, security; uint32_t message, rsv; wchar16 name[256]; } Proto;
+W(int, WSAEnumProtocolsW, const int *want, Proto *p, DWORD *size) {
+	static const struct { int family, type, proto; const char *name; } all[] = {{2, 1, 6, "TCP/IP"}, {2, 2, 17, "UDP/IP"}, {23, 1, 6, "TCP/IPv6"}, {23, 2, 17, "UDP/IPv6"}};
+	int n = 0, out = 0;
+	bool keep[4];
+	for (int i = 0; i < 4; i++) {
+		keep[i] = !want;
+		for (const int *w = want; w && *w; w++) if (*w == all[i].proto) keep[i] = true;
+		n += keep[i];
+	}
+	if (!p || *size < n * sizeof *p) { *size = n * sizeof *p; SETERR(10055); return -1; }
+	for (int i = 0; i < 4; i++) if (keep[i]) {
+		Proto *q = &p[out++];
+		*q = (Proto){.service = {all[i].proto == 6 ? 0x20066 : 0x20609}, .provider = 8, .catalog = 1001 + i, .len = 1, .version = 2, .family = all[i].family, .max = all[i].family == 2 ? 16 : 28, .min = all[i].family == 2 ? 16 : 28, .type = all[i].type, .proto = all[i].proto, .message = all[i].proto == 6 ? 0 : 65527};
+		char t[64];
+		snprintf(t, sizeof t, "MSAFD Tcpip [%s]", all[i].name);
+		out_w(t, q->name, 256);
+	}
+	return n;
+}
+typedef struct { void *addr; int len; } SockAddr;
+typedef struct Uni { _Alignas(8) uint32_t size; uint32_t flags; struct Uni *next; SockAddr a; int prefix_from, suffix_from, dad; uint32_t valid, preferred, lease; uint8_t prefix; } Uni;
+typedef struct Link { _Alignas(8) uint32_t size; uint32_t rsv; struct Link *next; SockAddr a; uint32_t prefix; } Link; // DNS, passerelle, prefixe
+typedef struct Card {
+	_Alignas(8) uint32_t size; uint32_t index; struct Card *next; char *name; Uni *uni; void *any, *multi; Link *dns; wchar16 *suffix, *description, *friendly;
+	uint8_t mac[8]; uint32_t nmac, flags, mtu, type, status, index6, zones[16]; Link *prefix; _Alignas(8) uint64_t up; uint64_t down; void *wins; Link *gateway;
+	uint32_t metric4, metric6; _Alignas(8) uint64_t luid; SockAddr dhcp4; uint32_t compartment; uint8_t guid[16]; uint32_t connection, tunnel; SockAddr dhcp6; uint8_t duid[130]; uint32_t nduid, iaid; void *suffixes;
+} Card;
+// Tout est range dans le tampon du programme : `base` est son adresse, `mem` notre brouillon a la meme disposition.
+typedef struct { char *mem, *base; size_t n, cap; } Arena;
+static void *arena(Arena *a, size_t n) { a->n = (a->n + 7) & ~(size_t)7; size_t at = a->n; a->n += n; return a->n <= a->cap ? a->mem + at : NULL; }
+#define REAL(a, p) ((void *)((a)->base + ((char *)(p) - (a)->mem)))
+static SockAddr arena_addr(Arena *a, const struct sockaddr *s) {
+	struct sockaddr_storage t = {0};
+	int n = s->sa_family == AF_INET ? 16 : 28;
+	memcpy(&t, s, n);
+	t.ss_family = fam_out(t.ss_family);
+	void *p = arena(a, n);
+	if (!p) return (SockAddr){NULL, 0};
+	memcpy(p, &t, n);
+	return (SockAddr){REAL(a, p), n};
+}
+static wchar16 *arena_text(Arena *a, const char *s) { size_t n = strlen(s) + 1; wchar16 *w = arena(a, 2 * n); if (!w) return NULL; out_w(s, w, n); return REAL(a, w); }
+static int mask_bits(const struct sockaddr *s) {
+	if (!s) return 0;
+	const uint8_t *p = s->sa_family == AF_INET ? (const uint8_t *)&((const struct sockaddr_in *)s)->sin_addr : (const uint8_t *)&((const struct sockaddr_in6 *)s)->sin6_addr;
+	int n = 0, max = s->sa_family == AF_INET ? 32 : 128;
+	while (n < max && p[n / 8] >> (7 - n % 8) & 1) n++;
+	return n;
+}
+static Link *arena_link(Arena *a, Link ***end, const struct sockaddr *s) {
+	Link *l = arena(a, sizeof *l);
+	if (!l) return NULL;
+	l->size = sizeof *l; l->a = arena_addr(a, s);
+	**end = REAL(a, l); *end = &l->next; // lien suivant, encore dans le brouillon
+	return l;
+}
+W(DWORD, GetAdaptersAddresses, DWORD family, DWORD flags, void *rsv, void *out, DWORD *size) {
+	struct ifaddrs *all, *i, *j;
+	if (!size || (family && family != 2 && family != 23)) return 87;
+	if (getifaddrs(&all)) return 31;
+	Arena a = {calloc(1, 1 << 18), out, 0, 1 << 18};
+	Card *last = NULL;
+	int sk = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	for (i = all; i; i = i->ifa_next) {
+		for (j = all; j != i && strcmp(j->ifa_name, i->ifa_name); j = j->ifa_next) {}
+		if (j != i) continue; // carte deja vue
+		Card *c = arena(&a, sizeof *c);
+		if (!c) break;
+		if (last) last->next = REAL(&a, c);
+		last = c;
+		bool lo = i->ifa_flags & IFF_LOOPBACK;
+		unsigned index = if_nametoindex(i->ifa_name);
+		*c = (Card){.size = sizeof *c, .index = index, .index6 = index, .mtu = 1500, .type = lo ? 24 : 6, .status = i->ifa_flags & IFF_RUNNING ? 1 : 2, .flags = 0x180 | (i->ifa_flags & IFF_MULTICAST ? 0 : 0x10), .compartment = 1, .connection = 1, .metric4 = lo ? 75 : 25, .metric6 = lo ? 75 : 25, .luid = (uint64_t)(lo ? 24 : 6) << 48 | (uint64_t)index << 24};
+		struct ifreq r = {0};
+		snprintf(r.ifr_name, sizeof r.ifr_name, "%s", i->ifa_name);
+		if (!ioctl(sk, SIOCGIFMTU, &r)) c->mtu = r.ifr_mtu;
+		char id[64], path[80];
+		snprintf(id, sizeof id, "{00000000-0000-0000-0000-%012X}", index);
+		char *name = arena(&a, strlen(id) + 1);
+		if (name) { strcpy(name, id); c->name = REAL(&a, name); }
+		c->suffix = arena_text(&a, ""); c->friendly = arena_text(&a, i->ifa_name); c->description = arena_text(&a, lo ? "Software Loopback Interface" : i->ifa_name);
+		snprintf(path, sizeof path, "/sys/class/net/%.32s/speed", i->ifa_name);
+		FILE *f = fopen(path, "re");
+		long mbit = -1;
+		if (f) { if (fscanf(f, "%ld", &mbit) != 1) mbit = -1; fclose(f); }
+		c->up = c->down = lo ? 1073741824ull : mbit > 0 ? mbit * 1000000ull : ~0ull;
+		Uni **u = &c->uni;
+		Link **px = &c->prefix, **d = &c->dns, **g = &c->gateway;
+		for (j = i; j; j = j->ifa_next) {
+			if (strcmp(j->ifa_name, i->ifa_name) || !j->ifa_addr) continue;
+			int fam = j->ifa_addr->sa_family;
+			if (fam == AF_PACKET && !lo) { const struct sockaddr_ll *l = (void *)j->ifa_addr; if (l->sll_halen && l->sll_halen <= 8) memcpy(c->mac, l->sll_addr, c->nmac = l->sll_halen); }
+			if ((fam != AF_INET && fam != AF_INET6) || (family && fam_in(family) != fam)) continue;
+			c->flags |= 0;
+			int bits = mask_bits(j->ifa_netmask);
+			Uni *x = flags & 1 ? NULL : arena(&a, sizeof *x);
+			if (x) {
+				*x = (Uni){.size = sizeof *x, .flags = 1, .prefix_from = 1, .suffix_from = 1, .dad = 4, .valid = ~0u, .preferred = ~0u, .lease = ~0u, .prefix = bits};
+				x->a = arena_addr(&a, j->ifa_addr);
+				*u = REAL(&a, x); u = (void *)&x->next;
+			}
+			if (flags & 0x10) { Link *l = arena_link(&a, &px, j->ifa_addr); if (l) l->prefix = bits; }
+		}
+		char line[300], ip[80], ifn[40];
+		if (!lo && !(flags & 8) && (f = fopen("/etc/resolv.conf", "re"))) {
+			while (fgets(line, sizeof line, f)) if (sscanf(line, " nameserver %79[^% \n]", ip) == 1) {
+				struct sockaddr_in s4 = {.sin_family = AF_INET};
+				struct sockaddr_in6 s6 = {.sin6_family = AF_INET6};
+				if (inet_pton(AF_INET, ip, &s4.sin_addr) == 1) arena_link(&a, &d, (void *)&s4);
+				else if (inet_pton(AF_INET6, ip, &s6.sin6_addr) == 1) arena_link(&a, &d, (void *)&s6);
+			}
+			fclose(f);
+		}
+		if (flags & 0x80 && (!family || family == 2) && (f = fopen("/proc/net/route", "re"))) {
+			unsigned dst, gw;
+			while (fgets(line, sizeof line, f)) if (sscanf(line, "%39s %x %x", ifn, &dst, &gw) == 3 && !strcmp(ifn, i->ifa_name) && !dst && gw) {
+				struct sockaddr_in s4 = {.sin_family = AF_INET, .sin_addr = {gw}};
+				arena_link(&a, &g, (void *)&s4);
+			}
+			fclose(f);
+		}
+	}
+	if (sk >= 0) close(sk);
+	freeifaddrs(all);
+	DWORD r = !last ? 232 : !out || *size < a.n ? 111 : 0;
+	if (!r) memcpy(out, a.mem, a.n);
+	*size = a.n;
+	free(a.mem);
+	return r;
+}
+W(int, DnsQuery_W, const wchar16 *n, uint16_t type, DWORD o, void *x, void **r, void *y) { if (r) *r = NULL; return 50; } // seul getaddrinfo sait resoudre ici
+W(void, DnsRecordListFree, void *r, int t) {}

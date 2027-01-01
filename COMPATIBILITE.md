@@ -12,6 +12,17 @@ Seuls les programmes réellement lancés figurent ici. Essais sur vela-build (Ub
 
 ## Sur vela-build
 
+### Programmes Go et C++ (1er janvier 2027)
+
+Sortie comparée ligne à ligne à celle d'un vrai Windows, en 64 et 32 bits.
+
+| Programme | Résultat constaté | Manque |
+|---|---|---|
+| Go 1.25, `essais/go` | identique : fichiers, dossiers, `os.Root`, processus, serveur et client HTTP, HTTPS, cartes réseau, fils | recherches DNS MX, TXT et SRV |
+| Go, HTTPS vers de vrais sites | accepte et refuse comme Windows : expiré, mauvais nom, autorité inconnue | révocation non consultée, et signalée au programme |
+| C++ de Visual Studio, `/MD` et `/MT` | identique : flux, exceptions, fils, DLL | |
+| ripgrep | 15.0.0, marche | |
+
 ### Programmes libres officiels, 64 bits
 
 | Programme | Version | Résultat constaté | Manque |

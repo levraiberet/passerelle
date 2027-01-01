@@ -11,3 +11,8 @@ enum { TLS_OK, TLS_CERTIFICAT, TLS_CANAL, TLS_DELAI };
 enum { TLS_DONNEES = 'D', TLS_FIN = 'F', TLS_ERREUR = 'E' };
 typedef struct { uint32_t ignore; int32_t delai; char hote[256]; } TlsDemande; // delai en ms, <= 0 : sans limite
 typedef struct { int32_t etat; uint32_t certificat; } TlsReponse;
+// Verification de certificats sans connexion (certificats.c) : ignore vaut CERT_VERIFIER et la « prise » est un fichier en
+// memoire : une CertDemande, puis n fois une longueur et un DER, celui a verifier d'abord. Avec un nom d'hote, seul le nom est
+// compare. Reponse : une TlsReponse (certificat : bits CERT_TRUST_*), la chaine construite remplacant le contenu du fichier.
+enum { CERT_MAX = 64, CERT_VERIFIER = 0x40000000, CERT_TOUS = 0x20000000, CERT_INCONNU = 0x10000000 };
+typedef struct { int64_t quand; uint32_t usages, n; } CertDemande; // usages : bits serveur, client, code, courrier, horodatage

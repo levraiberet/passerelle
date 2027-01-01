@@ -11,6 +11,7 @@
 #include <openssl/x509v3.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -112,8 +113,100 @@ static void relay(Conn *c, SSL *ssl) {
 		if (p[0].revents & (POLLHUP | POLLERR) && nup) return; // la passerelle est partie, le reste est perdu
 	}
 }
+// --- certificats sans connexion -------------------------------------------------------------
+static bool get(int fd, void *p, size_t n) { return read(fd, p, n) == (ssize_t)n; }
+static uint32_t trust_of(int e) { // erreur d'OpenSSL -> CERT_TRUST_*
+	switch (e) {
+	case X509_V_OK: return 0;
+	case X509_V_ERR_CERT_HAS_EXPIRED: case X509_V_ERR_CERT_NOT_YET_VALID: return 1;
+	case X509_V_ERR_CERT_REVOKED: return 4;
+	case X509_V_ERR_CERT_SIGNATURE_FAILURE: return 8;
+	case X509_V_ERR_INVALID_PURPOSE: return 0x10;
+	case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT: case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE: return 0x10000;
+	case X509_V_ERR_INVALID_CA: case X509_V_ERR_PATH_LENGTH_EXCEEDED: return 0x400;
+	case X509_V_ERR_PERMITTED_VIOLATION: case X509_V_ERR_EXCLUDED_VIOLATION: return 0x4000;
+	}
+	return 0x20;
+}
+static uint32_t check_chain(X509 *leaf, STACK_OF(X509) *others, const CertDemande *q, int purpose, STACK_OF(X509) **chain) {
+	X509_STORE_CTX *s = X509_STORE_CTX_new();
+	uint32_t r = 0x20;
+	if (s && X509_STORE_CTX_init(s, SSL_CTX_get_cert_store(ctx), leaf, others)) {
+		X509_VERIFY_PARAM *p = X509_STORE_CTX_get0_param(s);
+		X509_VERIFY_PARAM_set_time(p, q->quand);
+		X509_VERIFY_PARAM_set_auth_level(p, 2);
+		if (!purpose || X509_STORE_CTX_set_purpose(s, purpose)) {
+			int ok = X509_verify_cert(s), e = X509_STORE_CTX_get_error(s);
+			r = ok == 1 && e == X509_V_OK ? 0 : trust_of(e);
+			if (ok != 1 && !r) r = 0x20;
+			sk_X509_pop_free(*chain, X509_free);
+			*chain = X509_STORE_CTX_get1_chain(s);
+		}
+	}
+	X509_STORE_CTX_free(s);
+	return r;
+}
+static uint32_t check_usages(X509 *leaf, STACK_OF(X509) *others, const CertDemande *q, STACK_OF(X509) **chain) {
+	static const int purposes[] = {X509_PURPOSE_SSL_SERVER, X509_PURPOSE_SSL_CLIENT, X509_PURPOSE_CODE_SIGN, X509_PURPOSE_SMIME_SIGN, X509_PURPOSE_TIMESTAMP_SIGN};
+	uint32_t all = q->usages & CERT_TOUS, r = 0x10;
+	if (!(q->usages & ~(uint32_t)CERT_TOUS)) return check_chain(leaf, others, q, 0, chain);
+	if (all && q->usages & CERT_INCONNU) return 0x10;
+	for (int i = 0; i < 5; i++) if (q->usages >> i & 1) {
+		r = check_chain(leaf, others, q, purposes[i], chain);
+		if (all ? r != 0 : r == 0) return r;
+	}
+	return r;
+}
+static int check(Conn *c, TlsReponse *a) { // rend faux : demande illisible
+	CertDemande q;
+	X509 *leaf = NULL;
+	STACK_OF(X509) *others = sk_X509_new_null(), *chain = NULL;
+	bool ok = ctx && others && !lseek(c->server, 0, SEEK_SET) && get(c->server, &q, sizeof q) && q.n && q.n <= CERT_MAX;
+	for (uint32_t i = 0; ok && i < q.n; i++) {
+		uint32_t n;
+		unsigned char *d = NULL;
+		ok = get(c->server, &n, 4) && n && n <= 1 << 20 && (d = malloc(n)) && get(c->server, d, n);
+		const unsigned char *p = d;
+		X509 *x = ok ? d2i_X509(NULL, &p, n) : NULL;
+		free(d);
+		if (!i) { leaf = x; ok = ok && x; }
+		else if (x && !sk_X509_push(others, x)) X509_free(x); // un intermediaire illisible ne compte pas
+	}
+	if (ok && *c->q.hote) {
+		unsigned char ip[16];
+		const char *h = c->q.hote;
+		int is_ip = inet_pton(AF_INET, h, ip) == 1 || inet_pton(AF_INET6, h, ip) == 1;
+		a->certificat = (is_ip ? X509_check_ip_asc(leaf, h, 0) : X509_check_host(leaf, h, strlen(h), 0, NULL)) == 1 ? 0 : BAD_CN;
+	} else if (ok) {
+		a->certificat = check_usages(leaf, others, &q, &chain);
+		uint32_t n = chain ? sk_X509_num(chain) : 0;
+		if (n > CERT_MAX) n = CERT_MAX;
+		ok = !ftruncate(c->server, 0) && !lseek(c->server, 0, SEEK_SET) && write(c->server, &n, 4) == 4;
+		for (uint32_t i = 0; ok && i < n; i++) {
+			unsigned char *d = NULL;
+			int l = i2d_X509(sk_X509_value(chain, i), &d);
+			ok = l > 0 && write(c->server, &l, 4) == 4 && write(c->server, d, l) == l;
+			OPENSSL_free(d);
+		}
+	}
+	a->etat = a->certificat ? TLS_CERTIFICAT : TLS_OK;
+	X509_free(leaf);
+	sk_X509_pop_free(others, X509_free);
+	sk_X509_pop_free(chain, X509_free);
+	ERR_clear_error();
+	return ok;
+}
 static void *serve(void *arg) {
 	Conn *c = arg;
+	if (c->q.ignore == CERT_VERIFIER) {
+		TlsReponse a = {TLS_CANAL, 0};
+		if (!check(c, &a)) a = (TlsReponse){TLS_CANAL, 0};
+		send(c->data, &a, sizeof a, MSG_NOSIGNAL);
+		close(c->server);
+		close(c->data);
+		free(c);
+		return NULL;
+	}
 	fcntl(c->server, F_SETFL, O_NONBLOCK);
 	SSL *ssl = ctx ? SSL_new(ctx) : NULL;
 	TlsReponse a = {ssl ? handshake(c, ssl) : TLS_CANAL, c->error};

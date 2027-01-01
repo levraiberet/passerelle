@@ -4,9 +4,11 @@
 #include <dirent.h>
 #include <fnmatch.h>
 #include <poll.h>
+#include <stddef.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <termios.h>
 #include <time.h>
 
@@ -63,6 +65,7 @@ BOOL obj_close(HANDLE h) {
 	if (!o) SETERR(6);
 	return o != NULL;
 }
+void obj_lache(Obj *o) { pthread_mutex_lock(&hl); obj_drop(o); pthread_mutex_unlock(&hl); }
 W(BOOL, CloseHandle, HANDLE h) { return (intptr_t)h < 0 ? 1 : obj_close(h); }
 W(BOOL, DuplicateHandle, HANDLE sp, HANDLE h, HANDLE tp, HANDLE *out, DWORD access, BOOL inherit, DWORD opt) {
 	(void)sp; (void)tp; (void)access; (void)inherit;
@@ -289,7 +292,7 @@ W(BOOL, GetFileInformationByHandle, HANDLE h, uint32_t *d) {
 	d[7] = st.st_dev; d[8] = (uint64_t)st.st_size >> 32; d[9] = st.st_size; d[10] = st.st_nlink; d[11] = (uint64_t)st.st_ino >> 32; d[12] = st.st_ino;
 	return 1;
 }
-W(BOOL, GetFileInformationByHandleEx, HANDLE h, int cls, uint8_t *b, DWORD n) {
+static BOOL info_ex(HANDLE h, int cls, uint8_t *b, DWORD n) {
 	struct stat st;
 	int fd = handle_to_fd(h);
 	if (fd < 0 || fstat(fd, &st)) return 0;
@@ -310,7 +313,7 @@ W(BOOL, GetFileInformationByHandleEx, HANDLE h, int cls, uint8_t *b, DWORD n) {
 	SETERR(87);
 	return 0;
 }
-W(BOOL, SetFileInformationByHandle, HANDLE h, int cls, uint8_t *b, DWORD n) {
+static BOOL set_info(HANDLE h, int cls, uint8_t *b, DWORD n) {
 	Obj *o = obj_get(h, H_FILE);
 	if (!o) return 0;
 	if (cls == 4 && n >= 1) { // suppression ; un dossier doit etre vide
@@ -327,7 +330,6 @@ W(BOOL, SetFileInformationByHandle, HANDLE h, int cls, uint8_t *b, DWORD n) {
 		return 1;
 	}
 	if (cls == 6 && n >= 8) return !ftruncate(o->fd, *(int64_t *)b);
-	if (cls == 0) return 1;
 	SETERR(87);
 	return 0;
 }
@@ -432,8 +434,12 @@ W(DWORD, GetCurrentDirectoryA, DWORD n, char *b) { char c[4200]; cwd_win(c, size
 // Chemin Windows complet et normalise (sans toucher au disque).
 static void full_path(const char *in, char *out, size_t n) {
 	char t[8192];
-	if (!strncmp(in, "\\\\?\\", 4)) in += 4;
-	if (in[0] && in[1] == ':' && (in[2] == '\\' || in[2] == '/')) snprintf(t, sizeof t, "%s", in);
+	char head[4] = "";
+	int keep = 0; // morceaux que « .. » ne peut pas retirer : serveur et partage
+#define SL(c) ((c) == '\\' || (c) == '/')
+	if (SL(in[0]) && SL(in[1]) && (in[2] == '?' || in[2] == '.') && (!in[3] || SL(in[3]))) { snprintf(head, sizeof head, "\\\\%c", in[2]); snprintf(t, sizeof t, "  %s", in + 3); }
+	else if (SL(in[0]) && SL(in[1]) && in[2]) { strcpy(head, "\\"); keep = 2; snprintf(t, sizeof t, "  %s", in + 1); }
+	else if (in[0] && in[1] == ':' && (in[2] == '\\' || in[2] == '/')) snprintf(t, sizeof t, "%s", in);
 	else if (in[0] == '/' && in[1] != '/') { char l[4096]; win2lin(in, l, sizeof l); lin2win(l, t, sizeof t); if (in[strlen(in) - 1] == '/') strcat(t, "\\"); }
 	else {
 		char c[4200];
@@ -449,10 +455,17 @@ static void full_path(const char *in, char *out, size_t n) {
 	char drive[3] = {t[0], ':', 0};
 	for (char *save, *s = strtok_r(t + 2, "\\/", &save); s && ns < 512; s = strtok_r(NULL, "\\/", &save)) {
 		if (!strcmp(s, ".")) continue;
-		if (!strcmp(s, "..")) { if (ns) ns--; continue; }
+		if (!strcmp(s, "..")) { if (ns > keep) ns--; continue; }
 		seg[ns++] = s;
 	}
-	size_t o = snprintf(out, n, "%s", drive);
+	if (ns && !trail) { // points et espaces de fin
+		char *s = seg[ns - 1], *e = s + strlen(s);
+		while (e > s && (e[-1] == '.' || e[-1] == ' ')) *--e = 0;
+		if (e == s) { ns--; trail = true; }
+		else if (!*head && !strcasecmp(s, "nul")) { snprintf(out, n, "\\\\.\\%s", s); return; }
+	}
+	size_t o = snprintf(out, n, "%s", *head ? head : drive);
+	if (*head && !ns && !trail) return;
 	for (int i = 0; i < ns && o < n; i++) o += snprintf(out + o, n - o, "\\%s", seg[i]);
 	if ((!ns || trail) && o < n) snprintf(out + o, n - o, "\\");
 }
@@ -854,4 +867,322 @@ W(int, SHFileOperationW, FileOp *op) {
 	}
 	op->aborted = 0;
 	return r;
+}
+
+// --- fichiers vus par ntdll -------------------------------------------------------------------
+// Go, Rust et Node passent par ces fonctions : ouverture relative a un dossier deja ouvert, renommage, suppression et
+// lecture d'un dossier par poignee.
+typedef struct { uint16_t len, max; wchar16 *s; } NtStr;
+typedef struct { uint32_t size; HANDLE root; NtStr *name; uint32_t attr; void *sd, *qos; } NtObj;
+typedef struct { union { uint32_t status; void *ptr; }; uintptr_t info; } NtIo;
+static const struct { uint32_t nt, win; } nt_err[] = { // le premier d'une erreur Windows sert dans l'autre sens
+	{0xc0000034, 2}, {0xc000000f, 2}, {0xc000003a, 3}, {0xc0000022, 5}, {0xc0000121, 5}, {0xc00000ba, 5}, {0xc0000008, 6}, {0xc0000017, 8},
+	{0xc00000d4, 17}, {0x80000006, 18}, {0xc0000043, 32}, {0xc0000011, 38}, {0xc00000bb, 50}, {0xc000000d, 87}, {0xc0000003, 87},
+	{0xc000007f, 112}, {0xc0000004, 24}, {0xc0000023, 122}, {0xc0000033, 123}, {0xc0000101, 145}, {0xc0000035, 183}, {0xc0000035, 80}, {0x80000005, 234},
+	{0xc0000103, 267}, {0xc000050b, 4395}, {0xc0000002, 1}, {0x103, 997}, {0x102, 258},
+};
+static uint32_t nt_of_win(uint32_t e) {
+	for (size_t i = 0; i < sizeof nt_err / sizeof *nt_err; i++) if (nt_err[i].win == e) return nt_err[i].nt;
+	return 0xc0000001;
+}
+W(DWORD, RtlNtStatusToDosErrorNoTeb, uint32_t s) {
+	for (size_t i = 0; i < sizeof nt_err / sizeof *nt_err; i++) if (nt_err[i].nt == s) return nt_err[i].win;
+	return win_of_nt(s);
+}
+W(DWORD, RtlNtStatusToDosError, uint32_t s) { return w_RtlNtStatusToDosErrorNoTeb(s); }
+static uint32_t nt_io(NtIo *io, uint32_t s, uintptr_t info) { if (io) { io->status = s; io->info = s ? 0 : info; } return s; }
+static uint32_t nt_last(NtIo *io) { return nt_io(io, nt_of_win(teb()->last_error), 0); }
+
+// Nom donne en UTF-16 sans zero final, seul ou relatif a un dossier ouvert -> chemin Linux. `lien` : un lien symbolique se trouve sur la route.
+static uint32_t nt_path(HANDLE root, const wchar16 *s, size_t n, char *out, size_t size, bool *lien) {
+	char t[4096], w[8300];
+	if (n * 3 >= sizeof t) return 0xc0000033;
+	int k = u16_to_u8(s, n, t, sizeof t - 1);
+	t[k < 0 ? 0 : k] = 0;
+	if (!root) {
+		char *p = !strncmp(t, "\\??\\", 4) || !strncmp(t, "\\\\?\\", 4) ? t + 4 : t;
+		if (!*p) return 0xc0000033;
+		if (!strncasecmp(p, "UNC\\", 4)) { p += 2; *p = '\\'; }
+		else if (p == t && *p == '\\' && p[1] != '\\') return 0xc000003a; // \Device\... : rien de tel ici
+		win2lin(p, out, size);
+		return 0;
+	}
+	Obj *o = obj_get(root, H_FILE);
+	if (!o) return 0xc0000008;
+	char link[64], dir[4096];
+	snprintf(link, sizeof link, "/proc/self/fd/%d", o->fd);
+	ssize_t l = readlink(link, dir, sizeof dir - 1);
+	if (l <= 0 || *dir != '/') return 0xc0000008;
+	dir[l] = 0;
+	if (*t == '\\') return 0xc000000d;
+	if (!*t) { snprintf(out, size, "%s", dir); return 0; }
+	lin2win(dir, w, 4096);
+	size_t d = strlen(w);
+	snprintf(w + d, sizeof w - d, "%s%s", d && w[d - 1] == '\\' ? "" : "\\", t);
+	if (strlen(w) >= 4096) return 0xc0000033;
+	win2lin(w, out, size);
+	if (lien) for (char *p = out + (l > 1 ? l : 0); p && *p;) { // chaque morceau sous le dossier de depart
+		char *e = strchr(p + 1, '/');
+		struct stat st;
+		if (e) *e = 0;
+		if (!lstat(out, &st) && S_ISLNK(st.st_mode)) *lien = true;
+		if (e) *e = '/';
+		p = e;
+	}
+	return 0;
+}
+W(uint32_t, NtCreateFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, int64_t *alloc, DWORD attr, DWORD share, DWORD disp, DWORD opt, void *ea, DWORD nea) {
+	(void)alloc; (void)share; (void)ea; (void)nea;
+	static const uint8_t how[] = {2, 3, 1, 4, 5, 2};
+	if (!h || !a || !a->name || disp > 5) return nt_io(io, 0xc000000d, 0);
+	char p[4096];
+	bool lien = false;
+	if (!a->root && a->name->len >= 18) { // \??\pipe\...
+		char *u = malloc(a->name->len * 2 + 1);
+		int k = u16_to_u8(a->name->s, a->name->len / 2, u, a->name->len * 2);
+		u[k < 0 ? 0 : k] = 0;
+		HANDLE t = NULL;
+		if (!strncasecmp(u, "\\??\\pipe\\", 9)) { u[1] = '\\'; u[2] = '.'; t = pipe_open(u, access); }
+		free(u);
+		if (t) { if (t == (HANDLE)-1) return nt_last(io); *h = t; return nt_io(io, 0, 1); }
+	}
+	uint32_t s = nt_path(a->root, a->name->s, a->name->len / 2, p, sizeof p, &lien);
+	if (s) return nt_io(io, s, 0);
+	struct stat st;
+	if (lien && a->attr & 0x1000) return nt_io(io, 0xc000050b, 0); // OBJ_DONT_REPARSE
+	bool link = opt & 0x200000 && !lstat(p, &st) && S_ISLNK(st.st_mode), existed = link || !stat(p, &st);
+	if (existed && disp == 2) return nt_io(io, 0xc0000035, 0);
+	if (existed && !link && S_ISDIR(st.st_mode) && opt & 0x40) return nt_io(io, 0xc00000ba, 0);
+	if (existed && !link && !S_ISDIR(st.st_mode) && opt & 1) return nt_io(io, 0xc0000103, 0);
+	if (link) { // le lien lui-meme
+		int fd = open(p, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0) { set_errno_last(); return nt_last(io); }
+		*h = handle_fd(fd, access);
+		Obj *o = obj_get(*h, H_FILE);
+		o->data = strdup(p);
+		o->delete_on_close = opt & 0x1000;
+		return nt_io(io, 0, 1);
+	}
+	if (!existed && opt & 1 && disp != 1 && disp != 4 && mkdir(p, 0755)) { set_errno_last(); return nt_last(io); }
+	DWORD flags = 0x02000000 | (opt & 0x30 ? 0 : 0x40000000) | (opt & 2 ? 0x80000000 : 0) | (opt & 0x1000 ? 0x04000000 : 0);
+	HANDLE t = open_lin(p, access, opt & 1 ? 3 : how[disp], flags);
+	if (t == (HANDLE)-1) return nt_last(io);
+	if (!existed && !(opt & 1) && attr & 1) fchmod(handle_to_fd(t), 0444);
+	*h = t;
+	return nt_io(io, 0, !existed ? 2 : disp == 0 ? 0 : disp >= 4 ? 3 : 1);
+}
+W(uint32_t, NtOpenFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, DWORD share, DWORD opt) { return w_NtCreateFile(h, access, a, io, NULL, 0, share, 1, opt, NULL, 0); }
+
+W(uint32_t, NtQueryInformationFile, HANDLE h, NtIo *io, uint8_t *b, DWORD n, DWORD cls) {
+	static const struct { uint8_t cls, size; } sizes[] = {{4, 40}, {5, 24}, {6, 8}, {9, 8}, {14, 8}, {16, 4}, {34, 56}, {35, 8}};
+	Obj *o = obj_get(h, H_FILE);
+	struct stat st;
+	size_t i = 0;
+	while (i < sizeof sizes / sizeof *sizes && sizes[i].cls != cls) i++;
+	if (i == sizeof sizes / sizeof *sizes) return 0xc0000003;
+	if (n < sizes[i].size) return 0xc0000004;
+	if (!o || fstat(o->fd, &st)) return 0xc0000008;
+	uint32_t m;
+	switch (cls) {
+	case 4: if (!info_ex(h, 0, b, n)) return nt_last(io); break;
+	case 5: if (!info_ex(h, 1, b, n)) return nt_last(io); break;
+	case 35: if (!info_ex(h, 9, b, n)) return nt_last(io); break;
+	case 6: memcpy(b, &st.st_ino, 8); break;
+	case 9: { // chemin sans la lettre du lecteur
+		if (!o->data) return nt_io(io, 0xc000000d, 0);
+		char w[4200];
+		lin2win(o->data, w, sizeof w);
+		wchar16 *u = malloc(2 * sizeof w);
+		uint32_t len = 2 * u8_to_u16(w + 2, -1, u, sizeof w), fit = len < n - 4 ? len : (n - 4) & ~1u;
+		memcpy(b, &len, 4);
+		memcpy(b + 4, u, fit);
+		free(u);
+		io->status = fit < len ? 0x80000005 : 0; io->info = 4 + fit;
+		return io->status;
+	}
+	case 14: { int64_t at = lseek(o->fd, 0, SEEK_CUR); if (at < 0) at = 0; memcpy(b, &at, 8); break; }
+	case 16: m = (o->flags & 0x40000000 ? 0 : 0x20) | (o->flags & 0x80000000 ? 2 : 0) | (o->delete_on_close ? 0x1000 : 0); memcpy(b, &m, 4); break;
+	case 34: {
+		uint8_t t[40];
+		int64_t al = st.st_blocks * 512, sz = st.st_size;
+		if (!info_ex(h, 0, t, sizeof t)) return nt_last(io);
+		memcpy(b, t, 32); memcpy(b + 32, &al, 8); memcpy(b + 40, &sz, 8); memcpy(b + 48, t + 32, 4); memset(b + 52, 0, 4);
+	}
+	}
+	return nt_io(io, 0, sizes[i].size);
+}
+
+typedef struct { uint32_t flags; HANDLE root; uint32_t len; wchar16 name[]; } NtRename; // aussi pour un lien dur
+static uint32_t nt_rename(Obj *o, const NtRename *r, DWORD n, bool replace, bool lier) {
+	char to[4096];
+	if (!o->data || n < offsetof(NtRename, name) || r->len > n - offsetof(NtRename, name)) return 0xc000000d;
+	uint32_t s;
+	size_t len = r->len / 2;
+	if (!r->root && len && !memchr(r->name, '\\', r->len)) { // nom simple : meme dossier
+		char *e;
+		snprintf(to, sizeof to, "%s", (char *)o->data);
+		if (!(e = strrchr(to, '/'))) return 0xc000000d;
+		int k = u16_to_u8(r->name, len, e + 1, to + sizeof to - e - 2);
+		e[1 + (k < 0 ? 0 : k)] = 0;
+		if (strcasecmp(to, o->data)) { char w[4200]; lin2win(to, w, sizeof w); win2lin(w, to, sizeof to); } // casse d'un nom deja pris
+	} else if ((s = nt_path(r->root, r->name, len, to, sizeof to, NULL))) return s;
+	struct stat a, b;
+	bool la = !lstat(to, &a);
+	bool same = la && !lstat(o->data, &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev && strcmp(to, o->data);
+	if (same && !lier) { // deux liens du meme fichier : Linux ne ferait rien, Windows retire l'ancien nom
+		if (strcasecmp(to, o->data) && unlink(o->data)) { set_errno_last(); return nt_of_win(teb()->last_error); }
+		free(o->data); o->data = strdup(to);
+		return 0;
+	}
+	if (la && !replace && strcasecmp(to, o->data)) return 0xc0000035;
+	if (lier) {
+		if (la && unlink(to)) { set_errno_last(); return nt_of_win(teb()->last_error); }
+		if (!link(o->data, to)) return 0;
+	} else {
+		if (la && S_ISDIR(a.st_mode) && !lstat(o->data, &b) && !S_ISDIR(b.st_mode)) return 0xc0000022;
+		if (!rename(o->data, to)) { free(o->data); o->data = strdup(to); return 0; }
+	}
+	if (errno == ENOTEMPTY || errno == EEXIST) return 0xc0000101;
+	if (errno == EXDEV) return 0xc00000d4;
+	set_errno_last();
+	return nt_of_win(teb()->last_error);
+}
+static uint32_t nt_delete(Obj *o, HANDLE h, uint32_t f) { // 1 supprimer, 2 tout de suite, 0x10 meme en lecture seule
+	struct stat st;
+	if (!(f & 1)) { o->delete_on_close = false; return 0; }
+	if (!o->data) return 0xc000000d;
+	if (!(f & 0x10) && !lstat(o->data, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0200)) return 0xc0000121;
+	uint8_t un = 1;
+	if (!set_info(h, 4, &un, 1)) return nt_of_win(teb()->last_error);
+	if (!(f & 2)) return 0;
+	o->delete_on_close = false;
+	if (!remove(o->data)) return 0;
+	if (errno == ENOTEMPTY || errno == EEXIST) return 0xc0000101;
+	set_errno_last();
+	return nt_of_win(teb()->last_error);
+}
+static uint32_t nt_basic(Obj *o, const uint8_t *b) {
+	uint64_t t[4];
+	uint32_t a;
+	struct stat st;
+	memcpy(t, b, 32); memcpy(&a, b + 32, 4);
+	struct timespec ts[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};
+	if (t[1] && t[1] < ~1ull) ts[0] = timespec_of(t[1]);
+	if (t[2] && t[2] < ~1ull) ts[1] = timespec_of(t[2]);
+	if ((ts[0].tv_nsec != UTIME_OMIT || ts[1].tv_nsec != UTIME_OMIT) && futimens(o->fd, ts)) { set_errno_last(); return nt_of_win(teb()->last_error); }
+	if (a && !fstat(o->fd, &st) && S_ISREG(st.st_mode) && fchmod(o->fd, a & 1 ? st.st_mode & ~0222 : st.st_mode | 0200)) { set_errno_last(); return nt_of_win(teb()->last_error); }
+	return 0;
+}
+W(uint32_t, NtSetInformationFile, HANDLE h, NtIo *io, void *b, DWORD n, DWORD cls) {
+	Obj *o = obj_get(h, H_FILE);
+	if (!o) return 0xc0000008;
+	uint32_t s = 0xc0000003;
+	switch (cls) {
+	case 4: s = n < 36 ? 0xc0000004 : nt_basic(o, b); break;
+	case 10: case 11: s = n < 1 ? 0xc0000004 : nt_rename(o, b, n, *(uint8_t *)b, cls == 11); break;
+	case 65: case 72: s = n < 4 ? 0xc0000004 : nt_rename(o, b, n, *(uint32_t *)b & 1, cls == 72); break;
+	case 13: s = n < 1 ? 0xc0000004 : nt_delete(o, h, *(uint8_t *)b != 0); break;
+	case 64: s = n < 4 ? 0xc0000004 : nt_delete(o, h, *(uint32_t *)b); break;
+	case 14: s = n < 8 ? 0xc0000004 : lseek(o->fd, *(int64_t *)b, SEEK_SET) < 0 ? 0xc000000d : 0; break;
+	case 19: s = n < 8 ? 0xc0000004 : 0; break; // place reservee : simple conseil
+	case 20: s = n < 8 ? 0xc0000004 : ftruncate(o->fd, *(int64_t *)b) ? 0xc0000022 : 0; break;
+	case 30: case 61: // port de completion ; 61 peut aussi le retirer
+		if (n < 2 * sizeof(void *)) { s = 0xc0000004; break; }
+		if (cls == 30 && (o->port || !((HANDLE *)b)[0])) { s = 0xc000000d; break; }
+		o->port = ((HANDLE *)b)[0]; o->key = ((uintptr_t *)b)[1];
+		s = 0;
+		break;
+	case 41: if (n >= 4) { o->skip_sync = *(uint32_t *)b & 1; s = 0; } else s = 0xc0000004; break;
+	}
+	return nt_io(io, s, 0);
+}
+
+// Lecture d'un dossier par sa poignee. La place dans le dossier est celle du descripteur : rien a garder a cote.
+struct dirent64_k { uint64_t ino; int64_t off; uint16_t len; uint8_t type; char name[]; };
+static uint32_t dir_read(Obj *o, uint8_t *b, DWORD n, int cls, bool restart, bool un, const char *pat, size_t *used) {
+	static const uint8_t at[39] = {[1] = 64, [2] = 68, [3] = 94, [12] = 12, [37] = 104, [38] = 80};
+	size_t head = at[cls], pos = 0, last = 0;
+	bool any = false, first;
+	_Alignas(8) char d[8192];
+	wchar16 u[512];
+	if (restart) lseek(o->fd, 0, SEEK_SET);
+	int64_t here = lseek(o->fd, 0, SEEK_CUR);
+	first = !here;
+	*used = 0;
+	for (;;) {
+		long r = syscall(SYS_getdents64, o->fd, d, sizeof d);
+		if (r < 0) return errno == ENOTDIR ? 0xc000000d : 0xc0000001;
+		if (!r) break;
+		for (long i = 0; i < r;) {
+			struct dirent64_k *e = (void *)(d + i);
+			i += e->len;
+			if (pat && fnmatch(pat, e->name, FNM_CASEFOLD | FNM_NOESCAPE)) { here = e->off; continue; }
+			int l = u8_to_u16(e->name, -1, u, 512);
+			size_t start = any ? (pos + 7) & ~(size_t)7 : 0;
+			if (l < 0) l = 0;
+			if (start + head + 2 * l > n) { lseek(o->fd, here, SEEK_SET); return any ? 0 : 0x80000005; } // la suite au prochain appel
+			struct stat st;
+			uint8_t *p = b + start;
+			uint32_t len = 2 * l;
+			memset(p, 0, head);
+			if (cls == 12) memcpy(p + 8, &len, 4);
+			else {
+				if (fstatat(o->fd, e->name, &st, 0) && fstatat(o->fd, e->name, &st, AT_SYMLINK_NOFOLLOW)) { here = e->off; continue; } // disparu entre-temps
+				uint32_t a = attrs(&st, e->name);
+				int64_t sz = S_ISDIR(st.st_mode) ? 0 : st.st_size, al = S_ISDIR(st.st_mode) ? 0 : st.st_blocks * 512;
+				times((uint32_t *)(p + 8), (uint32_t *)(p + 16), (uint32_t *)(p + 24), &st);
+				memcpy(p + 32, p + 24, 8); memcpy(p + 40, &sz, 8); memcpy(p + 48, &al, 8); memcpy(p + 56, &a, 4); memcpy(p + 60, &len, 4);
+				if (cls == 37) memcpy(p + 96, &st.st_ino, 8);
+				if (cls == 38) memcpy(p + 72, &st.st_ino, 8);
+			}
+			memcpy(p + head, u, len);
+			if (any) { uint32_t next = start - last; memcpy(b + last, &next, 4); }
+			last = start; pos = start + head + len; any = true; *used = pos; here = e->off;
+			if (un) { lseek(o->fd, here, SEEK_SET); return 0; }
+		}
+	}
+	return any ? 0 : first && pat ? 0xc000000f : 0x80000006;
+}
+W(uint32_t, NtQueryDirectoryFile, HANDLE h, HANDLE ev, void *apc, void *ctx, NtIo *io, void *b, DWORD n, DWORD cls, uint8_t un, NtStr *pat, uint8_t restart) {
+	(void)apc; (void)ctx;
+	Obj *o = obj_get(h, H_FILE);
+	char p[1024];
+	size_t used;
+	if (!o) return 0xc0000008;
+	if (cls > 38 || !(cls == 1 || cls == 2 || cls == 3 || cls == 12 || cls == 37 || cls == 38)) return 0xc0000003;
+	if (pat && pat->len) {
+		int k = u16_to_u8(pat->s, pat->len / 2 < 340 ? pat->len / 2 : 340, p, sizeof p - 1);
+		p[k < 0 ? 0 : k] = 0;
+	} else *p = 0;
+	uint32_t s = dir_read(o, b, n, cls, restart, un, *p && strcmp(p, "*") && strcmp(p, "*.*") ? p : NULL, &used);
+	if (ev) event_set(ev, 1);
+	return nt_io(io, s, used);
+}
+W(HANDLE, ReOpenFile, HANDLE h, DWORD access, DWORD share, DWORD flags) {
+	(void)share;
+	Obj *o = obj_get(h, H_FILE);
+	if (!o) return (HANDLE)-1;
+	if (!o->data) { SETERR(5); return (HANDLE)-1; }
+	return open_lin(o->data, access, 3, flags);
+}
+W(BOOL, GetFileInformationByHandleEx, HANDLE h, int cls, uint8_t *b, DWORD n) {
+	static const uint8_t dir[] = {[10] = 37, [11] = 37, [14] = 2, [15] = 2};
+	if (cls < 0 || (size_t)cls >= sizeof dir || !dir[cls]) return info_ex(h, cls, b, n);
+	Obj *o = obj_get(h, H_FILE);
+	size_t used;
+	if (!o) return 0;
+	uint32_t s = dir_read(o, b, n, dir[cls], cls & 1, false, NULL, &used);
+	if (s) SETERR(w_RtlNtStatusToDosErrorNoTeb(s));
+	return !s;
+}
+W(BOOL, SetFileInformationByHandle, HANDLE h, int cls, uint8_t *b, DWORD n) {
+	static const uint8_t nt[] = {[3] = 10, [5] = 19, [21] = 64, [22] = 65};
+	Obj *o = obj_get(h, H_FILE);
+	if (!o) return 0;
+	uint32_t s;
+	if (cls == 0 && n >= 36) s = nt_basic(o, b);
+	else if (cls > 0 && (size_t)cls < sizeof nt && nt[cls]) { NtIo io; s = w_NtSetInformationFile(h, &io, b, n, nt[cls]); }
+	else return set_info(h, cls, b, n);
+	if (s) SETERR(w_RtlNtStatusToDosErrorNoTeb(s));
+	return !s;
 }

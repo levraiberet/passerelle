@@ -1,5 +1,6 @@
 // Chargeur PE32+ : validation stricte, projection, relocalisations, imports, exports, TLS, DllMain.
 #include "passe.h"
+#include "index.h"
 #include <dirent.h>
 #include <time.h>
 
@@ -10,8 +11,6 @@ char first_missing[256];
 PeFacts pe_facts;
 static int ntls;
 extern const WinFn __start_winfn[], __stop_winfn[];
-static WinFn *table;
-static size_t ntable;
 
 static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static uint16_t r16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
@@ -31,16 +30,14 @@ Module *module_at(const void *a) {
 }
 
 // --- fonctions fournies par la passerelle ----------------------------------------
-static int by_name(const void *a, const void *b) { return strcmp(((const WinFn *)a)->name, ((const WinFn *)b)->name); }
+// Table de hachage deja remplie dans l'executable (outils/index.c) : rien a trier au demarrage, une ou deux cases lues par nom.
+static const uint32_t index_vide[INDEX] __attribute__((used, section("winidx"))) = {0};
+extern const uint32_t __start_winidx[]; // lue par ce nom : le compilateur, lui, croit la table vide
 void *builtin(const char *name) {
-	if (!table) {
-		ntable = __stop_winfn - __start_winfn;
-		table = malloc(ntable * sizeof *table);
-		memcpy(table, __start_winfn, ntable * sizeof *table);
-		qsort(table, ntable, sizeof *table, by_name);
-	}
-	WinFn k = {name, 0}, *f = bsearch(&k, table, ntable, sizeof *table, by_name);
-	return f ? f->fn : NULL;
+	uint32_t h = nom_hache(name);
+	for (uint32_t i = h, v; (v = __start_winidx[i % INDEX]); i++)
+		if (!((v ^ h) >> 16)) { const WinFn *f = __start_winfn + (v & 0xffff) - 1; if (!strcmp(f->name, name)) return f->fn; }
+	return NULL;
 }
 bool is_system_dll(const char *n) {
 	static const char *const sys[] = {"kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "comctl32", "comdlg32", "msvcrt", "ucrtbase", "ole32", "oleaut32", "shlwapi", "ws2_32", "wsock32", "version", "winmm", "bcrypt", "crypt32", "imm32", "uxtheme", "dwmapi", "psapi", "userenv", "iphlpapi", "secur32", "powrprof", "setupapi", "winspool", "shcore", "normaliz", "wldap32", "bcryptprimitives", "dbghelp", "rpcrt4", "netapi32", "mpr", "wininet", "winhttp", "mswsock", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d2d1", "dwrite", "wtsapi32", "msimg32", "riched20", "riched32", "msftedit", "shfolder", "dxgi", "opengl32", "ddraw", "dinput8", "xinput1_4", "mscoree", "windowscodecs"};
@@ -216,7 +213,10 @@ static Module *dll_by_name(const char *dll) {
 	return m;
 }
 void *resolve(const char *dll, const char *name, int ordinal) {
-	bool sys = is_system_dll(dll);
+	static char vue[64]; // les imports arrivent DLL par DLL
+	static bool vue_sys;
+	if (strcmp(vue, dll)) { vue_sys = is_system_dll(dll); snprintf(vue, sizeof vue, "%s", dll); }
+	bool sys = strlen(dll) < sizeof vue ? vue_sys : is_system_dll(dll);
 	if (!sys) {
 		Module *m = dll_by_name(dll);
 		if (m) { void *f = export_at(m, name, ordinal, 0); return f ? f : stub(dll, name, ordinal); }

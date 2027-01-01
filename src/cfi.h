@@ -39,8 +39,8 @@ static bool eh_run(const uint8_t *p, const uint8_t *end, uint64_t loc, uint64_t 
 		switch (op) {
 		case 0x00: break;
 		case 0x02: loc += *p++ * ca; break;
-		case 0x03: loc += *(const uint16_t *)p * ca; p += 2; break;
-		case 0x04: loc += *(const uint32_t *)p * ca; p += 4; break;
+		case 0x03: loc += (p[0] | p[1] << 8) * ca; p += 2; break;
+		case 0x04: loc += ((uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0]) * ca; p += 4; break;
 		case 0x05: a = uleb(&p); SET(a, R_OFFSET, (int64_t)uleb(&p) * da); break;
 		case 0x06: a = uleb(&p); if (a < 33) s->r[a] = init->r[a]; break;
 		case 0x07: SET(uleb(&p), R_UNDEF, 0); break;

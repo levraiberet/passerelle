@@ -1,0 +1,57 @@
+name: Run Windows programs with passerelle
+description: Run .exe files on a Linux runner, without Wine and without a Windows runner
+branding:
+  icon: play
+  color: gray-dark
+inputs:
+  version:
+    description: Release to install
+    default: v0.2.0
+  archive:
+    description: Local archive to install instead of a release
+    default: ""
+  sandbox:
+    description: Allow unprivileged user namespaces on the runner, so that each program is isolated from your files. Ubuntu blocks them by default.
+    default: "true"
+  binfmt:
+    description: Let the kernel start .exe files directly (./program.exe)
+    default: "true"
+outputs:
+  path:
+    description: Path of the passerelle binary
+    value: ${{ steps.install.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ARCHIVE: ${{ inputs.archive }}
+        SANDBOX: ${{ inputs.sandbox }}
+        BINFMT: ${{ inputs.binfmt }}
+      run: |
+        set -euo pipefail
+        [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ] || { echo "::error::passerelle needs an x86-64 Linux runner"; exit 1; }
+        N=passerelle-linux-x86_64.tar.gz
+        D=$(mktemp -d "$RUNNER_TEMP/passerelle.XXXXXX")
+        if [ -z "$ARCHIVE" ]; then
+          U=https://github.com/levraiberet/passerelle/releases/download/$VERSION
+          curl -fsSL --retry 3 -o "$D/$N" "$U/$N"
+          curl -fsSL --retry 3 -o "$D/$N.sha256" "$U/$N.sha256"
+          (cd "$D" && sha256sum -c --quiet "$N.sha256")
+          ARCHIVE=$D/$N
+        fi
+        tar xzf "$ARCHIVE" -C "$D"
+        P=$D/passerelle/passerelle
+        if [ "$SANDBOX" = true ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2> /dev/null || echo 0)" = 1 ]; then
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+        if [ "$BINFMT" = true ]; then
+          F=/proc/sys/fs/binfmt_misc
+          [ -e $F/register ] || sudo mount -t binfmt_misc binfmt_misc $F
+          [ ! -e $F/passerelle ] || echo -1 | sudo tee $F/passerelle > /dev/null
+          echo ":passerelle:M::MZ::$P:" | sudo tee $F/register > /dev/null
+        fi
+        echo "$D/passerelle" >> "$GITHUB_PATH"
+        echo "path=$P" >> "$GITHUB_OUTPUT"

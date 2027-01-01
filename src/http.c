@@ -349,6 +349,19 @@ static bool tls_hand(const TlsDemande *q, int server, int data) {
 	pthread_mutex_unlock(&m);
 	return sent;
 }
+// Verification de certificats sans connexion (certificats.c) : fd porte la demande puis la chaine. Faux : pas de reponse.
+bool tls_certificats(int fd, const char *host, TlsReponse *a) {
+	TlsDemande q = {.ignore = CERT_VERIFIER};
+	int s[2];
+	if (host && (!*host || strlen(host) >= sizeof q.hote)) return false;
+	if (host) strcpy(q.hote, host);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, s)) return false;
+	bool ok = tls_hand(&q, fd, s[1]);
+	close(s[1]);
+	ok = ok && wait_fd(s[0], POLLIN, 30000) && recv(s[0], a, sizeof *a, 0) == sizeof *a;
+	close(s[0]);
+	return ok;
+}
 // 0, -1 (certificat refuse, voir cert_error) ou un code d'erreur. Aucun repli : sans programme TLS, echec.
 static int tls_start(H *r, const char *host) {
 	TlsDemande q = {.ignore = r->ignore, .delai = r->t_receive};

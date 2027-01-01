@@ -18,6 +18,7 @@ esac
 F="$F -std=gnu17 -fno-pie -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Wno-format-truncation -Wno-cast-function-type -I/usr/include/freetype2"
 # 32 bits : pas d'appel terminal, pour que chaque fonction Windows garde son « ret N » (verifie par essais/pile32.py)
 [ "$(gcc -dumpmachine | cut -c1)" = i ] && F="$F -fno-optimize-sibling-calls -D_FILE_OFFSET_BITS=64"
+gcc -O2 -o range-index outils/index.c
 ls *.c | xargs -P 8 -I{} gcc -c $F {}
 # chemins de Windows dans le moteur .NET (64 bits) : bibliothèque rangee dans la passerelle, posee au lancement
 if [ "$(gcc -dumpmachine | cut -c1)" != i ]; then
@@ -30,5 +31,7 @@ fi
 B="-l:libwayland-client.a -l:libffi.a -l:libfreetype.a -l:libpng16.a -l:libz.a -l:libbz2.a -l:libbrotlidec.a -l:libbrotlicommon.a -l:libxkbcommon.a"
 # La 3D (gl*, d3d*) ne sert qu'a la variante dynamique ; la statique n'en garde que les refus (absent3d.c)
 gcc -static -no-pie $L -Wl,--eh-frame-hdr -o passerelle $(ls *.o | grep -vE '^(gl|d3d|linux-dmabuf)') $B -lm -pthread
+./range-index passerelle
 # 64 bits : les memes objets lies en dynamique (seule la libc), pour charger Mesa dans les logiciels du SSD (glbase.c)
 [ "$(gcc -dumpmachine | cut -c1)" = i ] || [ -n "${SANS_GL:-}" ] || gcc -no-pie $L -Wl,--eh-frame-hdr -o passerelle-gl $(ls *.o | grep -v ^absent3d) $B -lm -pthread
+[ ! -f passerelle-gl ] || ./range-index passerelle-gl

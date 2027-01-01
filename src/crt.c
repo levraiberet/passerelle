@@ -1,5 +1,6 @@
 // msvcrt / ucrtbase / api-ms-win-crt-* : la bibliotheque C vue par les programmes Windows.
 #include "noyau.h"
+#include "vite.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <locale.h>
@@ -50,6 +51,30 @@ static void add(Buf *b, const char *s, size_t n) {
 	b->s[b->n] = 0;
 }
 static void pad(Buf *b, int n) { while (n-- > 0) add(b, " ", 1); }
+// %d %i %u %x %X %o, avec drapeaux, largeur et precision (regles du C).
+static void entier(Buf *b, uint64_t v, bool signe, char conv, const char *flags, bool left, int width, int prec) {
+	char t[24], pre[3], *e = t + sizeof t, *p = e;
+	int np = 0;
+	bool diese = false, zero = false, plus = false, blanc = false;
+	for (; *flags; flags++) { diese |= *flags == '#'; zero |= *flags == '0'; plus |= *flags == '+'; blanc |= *flags == ' '; }
+	if (signe) { if ((int64_t)v < 0) { v = -v; pre[np++] = '-'; } else if (plus) pre[np++] = '+'; else if (blanc) pre[np++] = ' '; }
+	bool nul = !v;
+	if (conv == 'x' || conv == 'X') { const char *c = conv == 'x' ? "0123456789abcdef" : "0123456789ABCDEF"; for (; v; v >>= 4) *--p = c[v & 15]; if (diese && !nul) { pre[np++] = '0'; pre[np++] = conv; } }
+	else if (conv == 'o') { for (; v; v >>= 3) *--p = '0' + (v & 7); if (diese && prec <= e - p) prec = e - p + 1; }
+	else {
+		for (; v >> 32; v /= 10) *--p = '0' + v % 10;
+		for (uint32_t u = v; u; u /= 10) *--p = '0' + u % 10;
+	}
+	int nd = e - p, z = (prec < 0 ? 1 : prec) - nd;
+	if (z < 0) z = 0;
+	if (prec < 0 && zero && !left && width > np + nd + z) z = width - np - nd;
+	int vide = width - np - z - nd;
+	if (!left) pad(b, vide);
+	add(b, pre, np);
+	while (z > 0) { int k = z < 32 ? z : 32; add(b, "00000000000000000000000000000000", k); z -= k; }
+	add(b, p, nd);
+	if (left) pad(b, vide);
+}
 // Format facon Windows : long sur 32 bits, %S et %ls en UTF-16, %I64d, arguments de 8 octets chacun.
 int win_format(char **out, const char *f, const uintptr_t *a, bool wide) {
 	X87;
@@ -91,21 +116,19 @@ int win_format(char **out, const char *f, const uintptr_t *a, bool wide) {
 			if (len <= -2) v = sg ? (uint64_t)(int8_t)v : (uint8_t)v;
 			else if (len == -1) v = sg ? (uint64_t)(int16_t)v : (uint16_t)v;
 			else if (len < 2) v = sg ? (uint64_t)(int32_t)v : (uint32_t)v;
-			snprintf(spec, sizeof spec, "%%%s*.*ll%c", flags, conv);
-			int n = snprintf(tmp, sizeof tmp, spec, width < 0 ? 0 : width > 500 ? 500 : width, prec > 500 ? 500 : prec, (long long)v);
-			add(&b, tmp, n < 511 ? n : 511);
+			entier(&b, v, sg, conv, flags, left, width, prec > 500 ? 500 : prec);
 		} else if (strchr("fFeEgGaA", conv)) {
 			double d;
 			uint64_t u = va64(&a);
 			memcpy(&d, &u, 8);
 			snprintf(spec, sizeof spec, "%%%s*.*%c", flags, conv);
-			int w = width < 0 ? 0 : width, n = snprintf(NULL, 0, spec, w, prec, d);
-			char *t = malloc(n + 1);
-			snprintf(t, n + 1, spec, w, prec, d);
+			int w = width < 0 ? 0 : width, n = snprintf(tmp, sizeof tmp, spec, w, prec, d);
+			char *t = tmp;
+			if (n >= (int)sizeof tmp) { t = malloc(n + 1); snprintf(t, n + 1, spec, w, prec, d); }
 			char dec = crt_nombres()->dec, *p;
 			if (dec != '.' && (p = strchr(t, '.'))) *p = dec;
 			add(&b, t, n);
-			free(t);
+			if (t != tmp) free(t);
 		} else if (conv == 'p') {
 			int n = snprintf(tmp, sizeof tmp, "%0*llX", (int)sizeof(void *) * 2, (unsigned long long)*a++);
 			if (!left) pad(&b, width - n);
@@ -761,25 +784,26 @@ C(void *, _aligned_realloc, void *p, size_t n, size_t al) {
 C(int, _set_new_mode, int m) { (void)m; return 0; }
 C(int, _callnewh, size_t n) { (void)n; return 0; }
 C(void *, _set_new_handler, void *h) { (void)h; return NULL; }
-C(void *, memcpy, void *d, const void *s, size_t n) { return memmove(d, s, n); }
+C(void *, memcpy, void *d, const void *s, size_t n) { return v_memmove(d, s, n); }
 ALIAS(memmove, c_memcpy)
 C(int, memcpy_s, void *d, size_t dn, const void *s, size_t n) { if (n > dn) return 34; memmove(d, s, n); return 0; }
 ALIAS(memmove_s, c_memcpy_s)
-C(void *, memset, void *d, int c, size_t n) { return memset(d, c, n); }
+C(void *, memset, void *d, int c, size_t n) { return v_memset(d, c, n); }
 C(int, memcmp, const void *a, const void *b, size_t n) { return memcmp(a, b, n); }
-C(void *, memchr, const void *s, int c, size_t n) { return memchr(s, c, n); }
+C(void *, memchr, const void *s, int c, size_t n) { return v_memchr(s, c, n); }
 C(int, _memicmp, const void *a, const void *b, size_t n) { const uint8_t *x = a, *y = b; for (size_t i = 0; i < n; i++) if (tolower(x[i]) != tolower(y[i])) return tolower(x[i]) - tolower(y[i]); return 0; }
 
 // --- chaines ------------------------------------------------------------------------------------
+static inline int signe(int v) { return (v > 0) - (v < 0); } // Windows rend -1, 0 ou 1
 #define S1(ret, name, T, call) C(ret, name, T a) { return call; }
 #define S2(ret, name, T, U, call) C(ret, name, T a, U b) { return call; }
 #define S3(ret, name, T, U, V, call) C(ret, name, T a, U b, V c) { return call; }
-S1(size_t, strlen, const char *, strlen(a))
+S1(size_t, strlen, const char *, v_strlen(a))
 S2(size_t, strnlen, const char *, size_t, strnlen(a, b))
-S2(int, strcmp, const char *, const char *, strcmp(a, b))
-S3(int, strncmp, const char *, const char *, size_t, strncmp(a, b, c))
-S2(int, _stricmp, const char *, const char *, strcasecmp(a, b))
-S3(int, _strnicmp, const char *, const char *, size_t, strncasecmp(a, b, c))
+S2(int, strcmp, const char *, const char *, signe(v_compare(a, b, (size_t)-1, 0)))
+S3(int, strncmp, const char *, const char *, size_t, signe(v_compare(a, b, c, 0)))
+S2(int, _stricmp, const char *, const char *, v_compare(a, b, (size_t)-1, 1))
+S3(int, _strnicmp, const char *, const char *, size_t, v_compare(a, b, c, 1))
 ALIAS(stricmp, c__stricmp)
 ALIAS(_strcmpi, c__stricmp)
 ALIAS(strcasecmp, c__stricmp)
@@ -817,7 +841,7 @@ C(int, strerror_s, char *b, size_t n, int e) { snprintf(b, n, "%s", c_strerror(e
 C(wchar16 *, _wcserror, int e) { static wchar16 w[128]; u8_to_u16(c_strerror(e), -1, w, 127); return w; }
 C(void, perror, const char *s) { fprintf(stderr, "%s%s%s\n", s ? s : "", s && *s ? ": " : "", c_strerror(c_errno)); }
 // UTF-16
-S1(size_t, wcslen, const wchar16 *, wlen(a))
+S1(size_t, wcslen, const wchar16 *, v_wcslen(a))
 C(size_t, wcsnlen, const wchar16 *s, size_t n) { size_t i = 0; while (i < n && s[i]) i++; return i; }
 C(int, wcsncmp, const wchar16 *a, const wchar16 *b, size_t n) { for (size_t i = 0; i < n; i++) { if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1; if (!a[i]) break; } return 0; }
 C(int, wcscmp, const wchar16 *a, const wchar16 *b) { return c_wcsncmp(a, b, (size_t)-1); }

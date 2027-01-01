@@ -5,12 +5,31 @@
 Runs Windows programs on Linux as ordinary processes. It is an independent implementation, not based on Wine, and contains no Microsoft file.
 
 ```sh
-curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.1.0/passerelle-linux-x86_64.tar.gz
+curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.2.0/passerelle-linux-x86_64.tar.gz
 tar xzf passerelle-linux-x86_64.tar.gz
 ./passerelle/passerelle program.exe arguments
 ```
 
 > Experimental. Most Windows programs still need functions that are missing. If yours works with Wine, use Wine.
+
+## In GitHub Actions
+
+Test the Windows build of your project on a Linux runner:
+
+```yaml
+- uses: levraiberet/passerelle@v0.2.0
+- run: GOOS=windows go build -o app.exe . && ./app.exe --version
+```
+
+The action checks the archive's SHA-256, lets the runner start `.exe` files directly, and allows unprivileged user namespaces, which the sandbox needs and Ubuntu blocks by default. Set `sandbox: false` or `binfmt: false` to leave the runner as it is.
+
+## In a container
+
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/levraiberet/passerelle program.exe arguments
+```
+
+The image holds passerelle, its fonts and the certificate authorities, nothing else. Docker does not allow nested namespaces by default, so the container itself is the isolation and passerelle says so on start.
 
 ## Why another one
 
@@ -25,6 +44,8 @@ The program's machine code runs directly on the CPU. The Windows functions it ca
 | Tried | Result |
 |---|---|
 | 7-Zip, SQLite, ripgrep, jq, curl | work |
+| Go programs, 64-bit and 32-bit | files, processes, HTTP and HTTPS work; MX, TXT and SRV lookups do not |
+| C++ programs built with Visual Studio | the runtime, exceptions and threads work |
 | PuTTY | settings window and raw connections; SSH not tried |
 | NSIS 3.11 and Inno Setup 6.4 installers | install and uninstall |
 | WPF, WinForms on .NET 5+, Direct3D 12, drivers, anti-cheat | not supported |

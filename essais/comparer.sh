@@ -7,7 +7,7 @@
 # Les programmes ecrivent ce qu'ils constatent ; seules les mesures de temps et les identifiants sont retires avant la comparaison.
 unset NoDefaultCurrentDirectoryInExePath # posee par certains terminaux : cmd.exe ne lance plus les .bat du dossier
 W=; [ ! -d /c/Windows/System32 ] || W=/c/Windows/System32: # find et sort de Windows, pas ceux de Git Bash
-LISTE="${LISTE:-console fils excpp attente systeme securite ini interprete lance reseau delphi}"
+LISTE="${LISTE:-console fils excpp attente systeme securite ini interprete lance reseau delphi ntfichiers chemins go}"
 case $1 in
 lancer)
 	E=$(cd "$2" && pwd); mkdir -p "$3"; S=$(cd "$3" && pwd)

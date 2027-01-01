@@ -1,6 +1,6 @@
 # Compatibilité de `passerelle` (25 décembre 2026)
 
-Seuls les programmes réellement lancés figurent ici. Essais sur vela-build (Ubuntu) et, pour les fenêtres, dans le bureau BeretOS lancé sur cette machine.
+Seuls les programmes réellement lancés figurent ici. Essais sur un serveur x86-64 sous Ubuntu 22.04 et, pour les fenêtres, dans le bureau BeretOS lancé sur cette machine.
 
 ## Sur le mini PC (25 décembre 2026)
 
@@ -10,7 +10,7 @@ Seuls les programmes réellement lancés figurent ici. Essais sur vela-build (Ub
 | ripgrep | marche |
 | PuTTY | affiche sa fenêtre de réglages (utilisateur 1000, 8 Mo) ; connexion non essayée |
 
-## Sur vela-build
+## Sur un serveur de construction
 
 ### Programmes Go et C++ (1er janvier 2027)
 
@@ -46,7 +46,7 @@ Sortie comparée ligne à ligne à celle d'un vrai Windows, en 64 et 32 bits.
 | PuTTY | non relevée | marche en partie : connexion brute (couleurs, accents, saisie, curseur) ; SSH non essayé | |
 | Installateur NSIS | 3.11 | marche : assistant complet, fichiers dans `C:\Program Files (x86)\NSIS`, « Finish » ferme et ouvre « NSIS Menu », raccourci et icône dans le menu Démarrer, désinstallation complète (essayé sur le mini PC, en root dans le bac à sable) | liste détaillée de l'installation vide (`SysListView32`) |
 | Installateur Inno Setup | 6.4.3 | marche : langue, licence, dossiers, cases à cocher, copie, six raccourcis du menu Démarrer, puis désinstallation complète | aucun défaut connu |
-| Inno Setup installé (`Compil32`) | 6.4.3 | marche (vu sur vela) : éditeur en couleurs, barre d'outils, un exemple ouvert, compilé avec F9, puis son installateur lancé sous débogage | aide (.chm) absente ; le reste des menus n'a pas été essayé |
+| Inno Setup installé (`Compil32`) | 6.4.3 | marche (vu sur le serveur) : éditeur en couleurs, barre d'outils, un exemple ouvert, compilé avec F9, puis son installateur lancé sous débogage | aide (.chm) absente ; le reste des menus n'a pas été essayé |
 | Installateur Inno Setup | 6.5.4 | marche : s'installe, le compilateur en ligne de commande (`ISCC`) produit un installateur qui s'installe à son tour | éditeur de cette version non essayé |
 
 La signature ECDSA P-256 est vraiment vérifiée (`signature.c`, 3 469 cas comparés à openssl, 0 faux) ; une signature fausse est refusée. Signer n'est pas offert. Seuls ces installateurs ont été essayés : un autre peut demander des fonctions absentes.
@@ -61,7 +61,7 @@ La signature ECDSA P-256 est vraiment vérifiée (`signature.c`, 3 469 cas compa
 
 `essais/pile32.py` vérifie que chacune des 1999 fonctions offertes en 32 bits retire de la pile ce que Windows attend (0 erreur).
 
-## Fenêtres et contrôles (essayés sur vela-build, bureau sans écran, pas sur le mini PC)
+## Fenêtres et contrôles (essayés sur le serveur de construction, bureau sans écran, pas sur le mini PC)
 | Programme | Constaté sur capture |
 |---|---|
 | 7-Zip `7zFM.exe` | liste (détails, grandes icônes), colonnes, barre d'outils, menus et menu contextuel, barre d'adresse, Options (les onglets) |
@@ -72,7 +72,7 @@ Feuilles de propriétés, onglets, en-têtes, rebar, `ComboBoxEx32`, `UpDown`, c
 
 GDI : régions vraies, transformations du repère et texte penché, lecture des métafichiers EMF et WMF (pas d'enregistrement), dégradés en rectangles et triangles, italique. Comparé au vrai Windows par `essais/dessin.c` (régions, transformations, dégradés, métafichiers, RichEdit : 63 vérifications).
 
-## Programmes .NET (`dotnet.c`, essayés sur vela-build seulement, avec des programmes d'essai maison)
+## Programmes .NET (`dotnet.c`, essayés sur le serveur de construction seulement, avec des programmes d'essai maison)
 
 Code intermédiaire : il est confié au moteur libre d'Alpine (MIT), installé à la demande par le Magasin dans `/data/magasin/dotnet`, et lancé par `passerelle` dans le même bac à sable.
 
@@ -107,7 +107,7 @@ Limites : les appels à `kernel32`/`user32` échouent (message clair) ; un progr
 
 Programmes 64 bits seulement, logiciels du SSD nécessaires (Mesa). La passerelle détecte `opengl32`, `d3d9`, `d3d10`, `d3d11` ou `dxgi` dans le programme ou ses DLL voisines et passe la main à `/usr/lib/beretos/passerelle-gl` (mêmes sources, liée en dynamique), lancée dans les logiciels. Traduction écrite pour BeretOS vers OpenGL, sans Wine ni DXVK. Sans Mesa (ou en 32 bits), la création du périphérique échoue avec le code d'erreur de Windows : les programmes qui ont un rendu de secours le prennent.
 
-Vérifié sur `vela-build` avec le rendu logiciel llvmpipe (essais/d3d, images comparées à Windows) : OpenGL et WGL (aussi dans une fenêtre à barre de menus), Direct3D 11 et DXGI, shaders de calcul et de géométrie compris, et Direct3D 10/10.1 (à 2 niveaux près de WARP), Direct3D 9 (pipeline fixe, shaders 2.0 et 3.0, textures cube, blocs d'état, Reset ; moins de 1 % des points s'écartent de plus de 4 niveaux d'une puce Intel). Pas encore essayé sur le mini PC (puce Iris, images partagées dmabuf : `essais/d3d/machine.sh` mesure cadence et mémoire), ni avec de vrais jeux.
+Vérifié sur le serveur de construction avec le rendu logiciel llvmpipe (essais/d3d, images comparées à Windows) : OpenGL et WGL (aussi dans une fenêtre à barre de menus), Direct3D 11 et DXGI, shaders de calcul et de géométrie compris, et Direct3D 10/10.1 (à 2 niveaux près de WARP), Direct3D 9 (pipeline fixe, shaders 2.0 et 3.0, textures cube, blocs d'état, Reset ; moins de 1 % des points s'écartent de plus de 4 niveaux d'une puce Intel). Pas encore essayé sur le mini PC (puce Iris, images partagées dmabuf : `essais/d3d/machine.sh` mesure cadence et mémoire), ni avec de vrais jeux.
 
 Limites : pas de tessellation, de sortie de flux, de tampons à compteur (Append/Consume), d'UAV hors des shaders de calcul, de Direct3D 12, de D3DX ni de d3dcompiler (sauf livrés avec le programme) ; rien en 32 bits.
 
@@ -139,7 +139,7 @@ Direct2D 1.1 : contexte de périphérique (aussi obtenu d'une cible de fenêtre 
 - `LoadTypeLib` : noms et types seulement, ni fonctions ni `Invoke`.
 - `IFileDialog` : ouvrir, enregistrer et choisir un dossier essayés dans le bureau d'essai (`essais/boites.txt`).
 
-`--imports` sur les programmes présents sur vela : rien ne manque, sauf 21 fonctions (MDI, métafichiers, palettes, `ntdll._allshl`) au programme intérieur d'installation d'Inno Setup, qui s'installe quand même.
+`--imports` sur les programmes présents sur ce serveur : rien ne manque, sauf 21 fonctions (MDI, métafichiers, palettes, `ntdll._allshl`) au programme intérieur d'installation d'Inno Setup, qui s'installe quand même.
 
 ## Non pris en charge
 

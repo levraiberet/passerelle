@@ -5,7 +5,7 @@
 Runs Windows programs on Linux as ordinary processes. It is an independent implementation, not based on Wine, and contains no Microsoft file.
 
 ```sh
-curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.2.0/passerelle-linux-x86_64.tar.gz
+curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.3.0/passerelle-linux-x86_64.tar.gz
 tar xzf passerelle-linux-x86_64.tar.gz
 ./passerelle/passerelle program.exe arguments
 ```
@@ -17,7 +17,7 @@ tar xzf passerelle-linux-x86_64.tar.gz
 Test the Windows build of your project on a Linux runner:
 
 ```yaml
-- uses: levraiberet/passerelle@v0.2.0
+- uses: levraiberet/passerelle@v0.3.0
 - run: GOOS=windows go build -o app.exe . && ./app.exe --version
 ```
 
@@ -54,7 +54,7 @@ Windows need a Wayland session. They have only been tried on the [BeretOS](https
 
 The ANSI code page is UTF-8, as with the Windows option of the same name. A program that hard-codes text in an older code page, such as 1252, shows wrong accents.
 
-`passerelle --inspect program.exe` (`--analyse` in version 0.2.0) tells you, without running it, whether a program can work and what is missing.
+`passerelle --inspect program.exe` tells you, without running it, whether a program can work and what is missing.
 
 ## Launch .exe files directly
 
@@ -70,8 +70,6 @@ echo ':exe:M::MZ::/usr/local/bin/passerelle:' | sudo tee /proc/sys/fs/binfmt_mis
 - The sandbox looks at what the program asks for and cuts the network, sound, 3D or the right to start other programs when it has no use for them. When in doubt, it leaves access. A program that uses the network can reach all of it, unless you say otherwise.
 
 ## Permissions
-
-These are newer than version 0.2.0: build from source to get them.
 
 ```sh
 passerelle --permissions program.exe              # what it may use, and why

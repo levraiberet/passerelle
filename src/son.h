@@ -9,7 +9,16 @@
 // Format des echantillons d'un programme.
 typedef struct { uint32_t rate, ch, bits, octets, bloc, masque; bool flottant; } SonFmt; // bloc : octets par trame
 bool son_format(const void *waveformatex, SonFmt *f); // PCM 8/16/24/32, flottant 32, extensible
-void son_trame(const SonFmt *f, const uint8_t *p, float *lr); // une trame ramenee en stereo
+void son_trame_autre(const SonFmt *f, const uint8_t *p, float *lr);
+// Une trame ramenee en stereo. En ligne : appelee pour chaque trame de chaque son, le 16 bits sans autre appel.
+static inline void son_trame(const SonFmt *f, const uint8_t *p, float *lr) {
+	if (f->bits == 16 && !f->flottant && f->ch <= 2) {
+		int16_t g, d;
+		__builtin_memcpy(&g, p, 2);
+		__builtin_memcpy(&d, p + (f->ch == 2 ? 2 : 0), 2);
+		lr[0] = g / 32768.0f; lr[1] = d / 32768.0f;
+	} else son_trame_autre(f, p, lr);
+}
 float son_ech(const SonFmt *f, const uint8_t *p);             // un echantillon
 
 // Reechantillonnage lineaire : la source rend ses trames (stereo, ou ch canaux) une par une.
@@ -17,7 +26,28 @@ float son_ech(const SonFmt *f, const uint8_t *p);             // un echantillon
 typedef struct { float cur[SON_CANAUX], suite[SON_CANAUX]; double frac; int n; } Reech;
 typedef bool (*SonSuivant)(void *ctx, float *trame);
 // Rend au plus n trames de ch canaux dans out (remplace). Renvoie le nombre rendu : moins que n quand la source est vide.
-int son_reech(Reech *r, double pas, int ch, SonSuivant suivant, void *ctx, float *out, int n);
+// En ligne dans chaque appelant : « suivant » y est connu (plus d'appel par trame), la position reste en registres.
+static inline __attribute__((always_inline)) int son_reech(Reech *r, double pas, int ch, SonSuivant suivant, void *ctx, float *restrict out, int n) {
+	int i = 0, dispo = r->n;
+	double frac = r->frac;
+	while (i < n) {
+		while (dispo < 2 && suivant(ctx, dispo ? r->suite : r->cur)) dispo++;
+		if (!dispo) break;
+		if (frac >= 1) {
+			if (dispo == 2) { if (ch == 2) __builtin_memcpy(r->cur, r->suite, 8); else __builtin_memcpy(r->cur, r->suite, ch * sizeof(float)); }
+			dispo--;
+			frac -= 1;
+			continue;
+		}
+		const float *b = dispo == 2 ? r->suite : r->cur;
+		float f = frac;
+		for (int c = 0; c < ch; c++) out[i * ch + c] = r->cur[c] + (b[c] - r->cur[c]) * f;
+		frac += pas;
+		i++;
+	}
+	r->n = dispo; r->frac = frac;
+	return i;
+}
 
 // Une source du melangeur : un flux que le melangeur interroge tous les 10 ms tant qu'elle est active.
 typedef struct Source Source;

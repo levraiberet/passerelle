@@ -1,5 +1,6 @@
 // gdi32 : contextes de dessin sur images en memoire (fenetres et bitmaps), rendus avec le moteur du bureau.
 #include "fen.h"
+#include "raster.h"
 
 #define NEWOBJ(t) Gdi *g = calloc(1, sizeof *g); g->type = t
 uint32_t colorref(uint32_t c) { return 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff); }
@@ -50,38 +51,45 @@ void dc_free(DC *d) {
 	free(d);
 }
 // --- bitmaps a section DIB : les octets du programme sont la reference ----------------------
-void dib_pull(Gdi *b) {
+// Seules les lignes et colonnes que l'operation touche sont converties : une image de bas en haut ne coute pas plus cher que son dessin.
+static void dib_pull_z(Gdi *b, Rect z) {
 	if (!b || !b->bits || (uint8_t *)b->px == b->bits) return;
-	for (int y = 0; y < b->h; y++) {
+	z = intersect(z, rect(0, 0, b->w, b->h));
+	for (int y = z.y; y < z.y + z.h; y++) {
 		const uint8_t *r = b->bits + (size_t)(b->topdown ? y : b->h - 1 - y) * b->stride;
 		uint32_t *o = b->px + (size_t)y * b->w;
-		for (int x = 0; x < b->w; x++) {
-			switch (b->bpp) {
-			case 32: o[x] = ((const uint32_t *)r)[x]; break;
-			case 24: o[x] = r[3 * x] | r[3 * x + 1] << 8 | r[3 * x + 2] << 16; break;
-			case 16: { uint16_t v = ((const uint16_t *)r)[x]; o[x] = (v >> 10 & 31) * 255 / 31 << 16 | (v >> 5 & 31) * 255 / 31 << 8 | (v & 31) * 255 / 31; break; }
-			case 8: o[x] = b->pal[r[x]]; break;
-			case 4: o[x] = b->pal[x & 1 ? r[x / 2] & 15 : r[x / 2] >> 4]; break;
-			default: o[x] = b->pal[r[x / 8] >> (7 - x % 8) & 1];
-			}
+		int x = z.x, e = z.x + z.w;
+		switch (b->bpp) {
+		case 32: memcpy(o + x, r + 4 * x, (size_t)z.w * 4); break;
+		case 24: for (; x < e; x++) o[x] = r[3 * x] | r[3 * x + 1] << 8 | r[3 * x + 2] << 16; break;
+		case 16: for (; x < e; x++) { uint16_t v = ((const uint16_t *)r)[x]; o[x] = (v >> 10 & 31) * 255 / 31 << 16 | (v >> 5 & 31) * 255 / 31 << 8 | (v & 31) * 255 / 31; } break;
+		case 8: for (; x < e; x++) o[x] = b->pal[r[x]]; break;
+		case 4: for (; x < e; x++) o[x] = b->pal[x & 1 ? r[x / 2] & 15 : r[x / 2] >> 4]; break;
+		default: for (; x < e; x++) o[x] = b->pal[r[x / 8] >> (7 - x % 8) & 1];
 		}
 	}
 }
-static void dib_push(Gdi *b) {
+void dib_pull(Gdi *b) { if (b) dib_pull_z(b, rect(0, 0, b->w, b->h)); }
+static void dib_push_z(Gdi *b, Rect z) {
 	if (!b || !b->bits || (uint8_t *)b->px == b->bits || (b->bpp != 32 && b->bpp != 24)) return;
-	for (int y = 0; y < b->h; y++) {
+	z = intersect(z, rect(0, 0, b->w, b->h));
+	for (int y = z.y; y < z.y + z.h; y++) {
 		uint8_t *r = b->bits + (size_t)(b->topdown ? y : b->h - 1 - y) * b->stride;
 		const uint32_t *o = b->px + (size_t)y * b->w;
-		if (b->bpp == 32) memcpy(r, o, b->w * 4);
-		else for (int x = 0; x < b->w; x++) { r[3 * x] = o[x]; r[3 * x + 1] = o[x] >> 8; r[3 * x + 2] = o[x] >> 16; }
+		if (b->bpp == 32) memcpy(r + 4 * z.x, o + z.x, (size_t)z.w * 4);
+		else for (int x = z.x; x < z.x + z.w; x++) { r[3 * x] = o[x]; r[3 * x + 1] = o[x] >> 8; r[3 * x + 2] = o[x] >> 16; }
 	}
 }
+static void dib_push(Gdi *b) { if (b) dib_push_z(b, rect(0, 0, b->w, b->h)); }
 static struct { uint32_t *px; size_t cap; Rect r; } keep;
-static void begin(DC *d) {
+static Rect zone; // ce que l'operation en cours peut ecrire, en points de l'image
+static const Rect PARTOUT = {0, 0, 1 << 20, 1 << 20};
+static void begin_z(DC *d, Rect z) {
 	static uint32_t none;
-	if (d->memory) dib_pull(d->bmp);
+	zone = intersect(z, PARTOUT);
+	if (d->memory) dib_pull_z(d->bmp, zone);
 	if (d->rgn && d->px) {
-		keep.r = intersect(d->clip, rect(0, 0, d->w, d->h));
+		keep.r = intersect(zone, intersect(d->clip, rect(0, 0, d->w, d->h)));
 		size_t n = (size_t)keep.r.w * keep.r.h;
 		if (n > keep.cap) keep.px = realloc(keep.px, (keep.cap = n) * 4);
 		for (int y = 0; y < keep.r.h; y++) memcpy(keep.px + (size_t)y * keep.r.w, d->px + (size_t)(keep.r.y + y) * d->w + keep.r.x, keep.r.w * 4);
@@ -89,13 +97,16 @@ static void begin(DC *d) {
 	gfx_target(d->px ? d->px : &none, d->px ? d->w : 1, d->px ? d->h : 1);
 	gfx_clip(d->clip);
 }
+static void begin(DC *d) { begin_z(d, PARTOUT); }
 static void end(DC *d) {
 	if (d->rgn && d->px) for (int y = 0; y < keep.r.h; y++) for (int x = 0; x < keep.r.w; x++) if (!rgn_has(d->rgn, keep.r.x + x, keep.r.y + y)) d->px[(size_t)(keep.r.y + y) * d->w + keep.r.x + x] = keep.px[(size_t)y * keep.r.w + x];
-	if (d->memory) dib_push(d->bmp);
+	if (d->memory) dib_push_z(d->bmp, zone);
 	else if (d->wnd) wnd_damage(d->wnd);
 }
-void dc_debut(DC *d) { if (d->memory) dib_pull(d->bmp); }
+void dc_debut(DC *d) { zone = PARTOUT; if (d->memory) dib_pull(d->bmp); }
 void dc_fin(DC *d) { end(d); }
+// Les lignes d'un texte pose en (y) sur « h » points de haut, avec de la marge pour ce qui depasse.
+static Rect lignes(int y, int h) { return rect(0, y - h, 1 << 20, 3 * h + 4); }
 static int X(DC *d, int x) { return x + d->ox - d->worg.x; }
 static int Y(DC *d, int y) { return y + d->oy - d->worg.y; }
 Point dc_map(const DC *d, int x, int y) {
@@ -128,8 +139,9 @@ W(BOOL, CombineTransform, float *o, const float *a, const float *b) { if (!o || 
 void dc_fill(DC *d, int x, int y, int w, int h, uint32_t color) {
 	if (w < 0) { x += w; w = -w; }
 	if (h < 0) { y += h; h = -h; }
-	begin(d);
-	fill(rect(X(d, x), Y(d, y), w, h), color);
+	Rect a = rect(X(d, x), Y(d, y), w, h);
+	begin_z(d, a);
+	fill(a, color);
 	end(d);
 }
 // Italique sans police italique : par tranches de 3 points, decalees d'un cinquieme de la hauteur (reste net).
@@ -147,7 +159,7 @@ static void draw_text(DC *d, int x, int y, const char *s, int font, int size, ui
 	if (underline) fill(rect(x, y + size + 1, text_w(font, size, s), 1), color);
 }
 void dc_text(DC *d, int x, int y, const char *s, int font, int size, uint32_t color) {
-	begin(d);
+	begin_z(d, lignes(Y(d, y), 2 * size));
 	draw_text(d, X(d, x), Y(d, y), s, font, size, color, false);
 	end(d);
 }
@@ -295,7 +307,7 @@ static void slanted(DC *d, int x, int y, const char *s, float angle, int size) {
 	float c = cosf(angle), sn = sinf(angle);
 	Point o = dc_map(d, x, y);
 	int ox = X(d, o.x), oy = Y(d, o.y), reach = mw + mh;
-	begin(d);
+	begin_z(d, rect(ox - reach, oy - reach, 2 * reach, 2 * reach));
 	Rect area = intersect(rect(ox - reach, oy - reach, 2 * reach, 2 * reach), intersect(d->clip, rect(0, 0, d->w, d->h)));
 	for (int py = area.y; d->px && py < area.y + area.h; py++) for (int px = area.x; px < area.x + area.w; px++) {
 		float vx = px + 0.5f - ox, vy = py + 0.5f - oy;
@@ -337,9 +349,12 @@ static void text_out(DC *d, int x, int y, unsigned flags, const WRect *r, const 
 	if ((d->align & 6) == 6) x -= w / 2; else if (d->align & 2) x -= w;
 	if ((d->align & 24) == 24) y -= (f->size * 97 + 50) / 100; else if (d->align & 8) y -= h;
 	if (update) d->pos.x = x + w;
-	begin(d);
 	Rect old = rect(0, 0, 0, 0), rr = {0};
 	if (r) rr = rect(X(d, r->left), Y(d, r->top), r->right - r->left, r->bottom - r->top);
+	Rect z = lignes(Y(d, y), h);
+	if (!dx && !d->font->angle) z.x = X(d, x) - 2 * h, z.w = w + 4 * h; // avances imposees : toute la largeur
+	if (r && flags & 2) z = unite(z, rect(0, rr.y, 1 << 20, imax(0, rr.h)));
+	begin_z(d, z);
 	if (r && flags & 2) fill(rr, d->bk); // ETO_OPAQUE
 	if (r && flags & 4) old = gfx_clip(rr);
 	if (d->bkmode == 2 && *s) fill(rect(X(d, x), Y(d, y), w, h), d->bk);
@@ -467,7 +482,7 @@ static int draw_text_block(DC *d, const char *src, WRect *r, unsigned f) {
 		widest = imax(widest, w);
 		if (!(f & 0x400)) {
 			int x = f & 1 ? r->left + (maxw - w) / 2 : f & 2 ? r->right - w : r->left;
-			begin(d);
+			begin_z(d, lignes(Y(d, y + i * lh), lh));
 			Rect old = rect(0, 0, 0, 0);
 			if (!(f & 0x100)) old = gfx_clip(rect(X(d, r->left), Y(d, r->top), maxw, r->bottom - r->top));
 			int px = X(d, x), py = Y(d, y + i * lh);
@@ -502,6 +517,12 @@ W(int, DrawTextExA, DC *d, const char *s, int n, WRect *r, unsigned f, void *p) 
 // --- formes ----------------------------------------------------------------------------------------
 static bool has_pen(DC *d) { return d->pen && d->pen->style != 5; }
 static bool has_brush(DC *d) { return d->brush && !d->brush->style; }
+// Boite des points transformes, elargie de l'epaisseur de la plume.
+static Rect autour(DC *d, const Point *p, int n, Rect z) {
+	int m = (d->pen ? (int)(d->pen->width * dc_scale(d)) : 0) + 3;
+	for (int i = 0; i < n; i++) { Point a = dc_map(d, p[i].x, p[i].y); z = unite(z, rect(X(d, a.x) - m, Y(d, a.y) - m, 2 * m, 2 * m)); }
+	return z;
+}
 static void seg(DC *d, int x0, int y0, int x1, int y1) { // coordonnees image
 	if (!has_pen(d)) return;
 	int w = d->xf && d->pen->width > 1 ? imax(1, lroundf(d->pen->width * dc_scale(d))) : d->pen->width;
@@ -513,18 +534,19 @@ static void seg(DC *d, int x0, int y0, int x1, int y1) { // coordonnees image
 W(BOOL, MoveToEx, DC *d, int x, int y, Point *old) { if (old) *old = d->pos; d->pos = (Point){x, y}; return 1; }
 W(BOOL, GetCurrentPositionEx, DC *d, Point *p) { *p = d->pos; return 1; }
 static void stroke(DC *d, int x0, int y0, int x1, int y1) { Point a = dc_map(d, x0, y0), b = dc_map(d, x1, y1); seg(d, X(d, a.x), Y(d, a.y), X(d, b.x), Y(d, b.y)); }
-W(BOOL, LineTo, DC *d, int x, int y) { begin(d); stroke(d, d->pos.x, d->pos.y, x, y); end(d); d->pos = (Point){x, y}; return 1; }
-W(BOOL, Polyline, DC *d, const Point *p, int n) { begin(d); for (int i = 1; i < n; i++) stroke(d, p[i - 1].x, p[i - 1].y, p[i].x, p[i].y); end(d); return 1; }
+W(BOOL, LineTo, DC *d, int x, int y) { Point p[2] = {d->pos, {x, y}}; begin_z(d, autour(d, p, 2, rect(0, 0, 0, 0))); stroke(d, d->pos.x, d->pos.y, x, y); end(d); d->pos = (Point){x, y}; return 1; }
+W(BOOL, Polyline, DC *d, const Point *p, int n) { begin_z(d, autour(d, p, n, rect(0, 0, 0, 0))); for (int i = 1; i < n; i++) stroke(d, p[i - 1].x, p[i - 1].y, p[i].x, p[i].y); end(d); return 1; }
 W(BOOL, PolylineTo, DC *d, const Point *p, DWORD n) { for (DWORD i = 0; i < n; i++) w_LineTo(d, p[i].x, p[i].y); return 1; }
 W(BOOL, Polygon, DC *d, const Point *p, int n) {
 	if (n < 2 || n > 4096) return 0;
 	Point *moved = NULL;
+	Rect z = autour(d, p, n, rect(0, 0, 0, 0));
 	if (d->xf) {
 		moved = malloc(n * sizeof *moved);
 		for (int i = 0; i < n; i++) moved[i] = dc_map(d, p[i].x, p[i].y);
 		p = moved;
 	}
-	begin(d);
+	begin_z(d, z);
 	if (has_brush(d)) { // remplissage ligne par ligne (regle pair-impair)
 		int lo = p[0].y, hi = p[0].y;
 		for (int i = 1; i < n; i++) { lo = imin(lo, p[i].y); hi = imax(hi, p[i].y); }
@@ -551,8 +573,8 @@ static void box(DC *d, int l, int t, int r, int b, int rad) {
 	if (d->xf) { Point p[4] = {{l, t}, {r - 1, t}, {r - 1, b - 1}, {l, b - 1}}; w_Polygon(d, p, 4); return; }
 	if (r < l) { int x = l; l = r; r = x; }
 	if (b < t) { int x = t; t = b; b = x; }
-	begin(d);
 	Rect a = rect(X(d, l), Y(d, t), r - l, b - t);
+	begin_z(d, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2));
 	int pw_ = has_pen(d) ? d->pen->width : 0;
 	if (has_pen(d)) { // contour puis interieur par-dessus
 		if (rad) fill_round(a, rad, C_ALL, d->pen->color);
@@ -570,7 +592,7 @@ W(BOOL, Ellipse, DC *d, int l, int t, int r, int b) {
 		for (int i = 0; i < 64; i++) p[i] = (Point){lroundf((l + r) / 2.0f + (r - l - 1) / 2.0f * cosf(i * 6.2831853f / 64)), lroundf((t + b) / 2.0f + (b - t - 1) / 2.0f * sinf(i * 6.2831853f / 64))};
 		return w_Polygon(d, p, 64);
 	}
-	begin(d);
+	begin_z(d, rect(X(d, imin(l, r)) - 2, Y(d, imin(t, b)) - 2, abs(r - l) + 4, abs(b - t) + 4));
 	float rx = (r - l) / 2.0f, ry = (b - t) / 2.0f, cx = X(d, l) + rx, cy = Y(d, t) + ry;
 	if (has_pen(d)) ellipse(cx, cy, fabsf(rx), fabsf(ry), d->pen->color);
 	float pw_ = has_pen(d) ? d->pen->width : 0;
@@ -666,8 +688,8 @@ W(int, FrameRect, DC *d, const WRect *r, Gdi *b) {
 	return 1;
 }
 W(BOOL, InvertRect, DC *d, const WRect *r) {
-	begin(d);
 	Rect a = intersect(rect(X(d, r->left), Y(d, r->top), r->right - r->left, r->bottom - r->top), intersect(d->clip, rect(0, 0, d->w, d->h)));
+	begin_z(d, a);
 	for (int y = a.y; d->px && y < a.y + a.h; y++) for (int x = a.x; x < a.x + a.w; x++) d->px[y * d->w + x] ^= 0xffffff;
 	end(d);
 	return 1;
@@ -681,8 +703,8 @@ W(BOOL, DrawEdge, DC *d, WRect *r, unsigned edge, unsigned flags) {
 }
 // Cases, boutons radio, fleches et boutons que les programmes dessinent eux-memes (les listes d'Inno Setup, par exemple).
 W(BOOL, DrawFrameControl, DC *d, WRect *r, unsigned type, unsigned state) {
-	begin(d);
 	Rect a = rect(X(d, r->left), Y(d, r->top), r->right - r->left, r->bottom - r->top);
+	begin_z(d, rect(a.x - 2, a.y - 2, imax(a.w, 16) + 4, imax(a.h, 16) + 4));
 	bool off = state & 0x100, down = state & 0x200, on = state & 0x400;
 	int n = imin(imin(a.w, a.h), 16), kind = state & 0x1f;
 	float x = a.x + (a.w - n) / 2, y = a.y + (a.h - n) / 2, u = n / 16.0f;
@@ -719,7 +741,7 @@ W(uint32_t, SetPixel, DC *d, int x, int y, uint32_t c) { dc_fill(d, x, y, 1, 1, 
 W(BOOL, SetPixelV, DC *d, int x, int y, uint32_t c) { dc_fill(d, x, y, 1, 1, colorref(c)); return 1; }
 W(uint32_t, GetPixel, DC *d, int x, int y) {
 	x = X(d, x); y = Y(d, y);
-	if (d->memory) dib_pull(d->bmp);
+	if (d->memory) dib_pull_z(d->bmp, rect(x, y, 1, 1));
 	return d->px && x >= 0 && y >= 0 && x < d->w && y < d->h ? refcolor(d->px[y * d->w + x]) : ~0u;
 }
 
@@ -838,7 +860,8 @@ W(int, SetDIBits, DC *d, Gdi *b, unsigned start, unsigned lines, const void *bit
 	return lines;
 }
 // Copie (avec mise a l'echelle au plus proche) d'un rectangle source vers le contexte, selon le code rop.
-static void blit_rop(DC *d, int x, int y, int w, int h, const uint32_t *src, int sw, int sh, int sx, int sy, int cw, int ch, uint32_t rop, uint32_t key, bool alpha) {
+// « force » : SourceConstantAlpha d'AlphaBlend, ou -1 hors melange ; « alpha » : alpha point par point.
+static void blit_rop(DC *d, int x, int y, int w, int h, const uint32_t *src, int sw, int sh, int sx, int sy, int cw, int ch, uint32_t rop, uint32_t key, bool alpha, int force) {
 	int fx = w < 0, fy = h < 0;
 	if (fx) { x += w; w = -w; }
 	if (fy) { y += h; h = -h; }
@@ -846,71 +869,80 @@ static void blit_rop(DC *d, int x, int y, int w, int h, const uint32_t *src, int
 	if (ch < 0) { sy += ch; ch = -ch; fy = !fy; }
 	int X0 = X(d, x), Y0 = Y(d, y);
 	Rect a = intersect(rect(X0, Y0, w, h), intersect(d->clip, rect(0, 0, d->w, d->h)));
-	if (!d->px || w <= 0 || h <= 0) return;
+	if (!d->px || w <= 0 || h <= 0 || empty(a)) return;
+	bool melange = alpha || (force >= 0 && force < 255);
+	if (melange && !alpha && !force) return;
 	uint32_t pat = d->brush && !d->brush->style ? d->brush->color : 0;
 	uint32_t *copy = NULL;
 	if (src == d->px) { copy = malloc((size_t)sw * sh * 4); memcpy(copy, src, (size_t)sw * sh * 4); src = copy; }
+	int n = a.w;
+	bool direct = cw == w && !fx; // chaque colonne lit la suivante
+	int u0 = sx + a.x - X0, lo = 0, hi = n; // colonnes lues dans la source
+	if (direct) { lo = iclamp(-u0, 0, n); hi = iclamp(sw - u0, lo, n); }
+	bool plein = direct && lo == 0 && hi == n;
+	// ligne : points rassembles ; col : colonne source de chaque point, -1 hors de la source
+	uint32_t *ligne = plein ? NULL : malloc((size_t)n * 4);
+	int *col = direct ? NULL : malloc((size_t)n * sizeof *col);
+	for (int k = 0; col && k < n; k++) {
+		int u = (int)((int64_t)(a.x + k - X0) * cw / w);
+		if (fx) u = cw - 1 - u;
+		col[k] = sx + u >= 0 && sx + u < sw ? sx + u : -1;
+	}
+	bool copie = rop == 0xcc0020 && !melange && key == ~0u && src && cw == w && !fx;
+	uint32_t *vide = NULL; // ligne hors de la source : des zeros
 	for (int j = a.y; j < a.y + a.h; j++) {
 		int v = (int)((int64_t)(j - Y0) * ch / h);
 		if (fy) v = ch - 1 - v;
 		int yy = sy + v;
-		uint32_t *o = d->px + (size_t)j * d->w;
-		if (rop == 0xcc0020 && !alpha && key == ~0u && src && cw == w && !fx && yy >= 0 && yy < sh) { // cas courant
-			int u0 = sx + a.x - X0, n = a.w, at = a.x;
-			if (u0 < 0) { at -= u0; n += u0; u0 = 0; }
-			if (u0 + n > sw) n = sw - u0;
-			if (n > 0) memcpy(o + at, src + (size_t)yy * sw + u0, n * 4);
+		uint32_t *o = d->px + (size_t)j * d->w + a.x;
+		bool dedans = src && yy >= 0 && yy < sh;
+		const uint32_t *s;
+		if (copie && dedans) { // cas courant : rien n'est ecrit hors de la source
+			if (hi > lo) memcpy(o + lo, src + (size_t)yy * sw + u0 + lo, (size_t)(hi - lo) * 4);
 			continue;
 		}
-		for (int i = a.x; i < a.x + a.w; i++) {
-			int u = (int)((int64_t)(i - X0) * cw / w);
-			if (fx) u = cw - 1 - u;
-			int xx = sx + u;
-			uint32_t s = src && xx >= 0 && yy >= 0 && xx < sw && yy < sh ? src[(size_t)yy * sw + xx] : 0;
-			if (key != ~0u && (s & 0xffffff) == key) continue;
-			if (alpha) {
-				uint32_t al = s >> 24, k = 255 - al;
-				o[i] = 0xff000000 | ((((o[i] & 0xff00ff) * k / 255) & 0xff00ff) + (s & 0xff00ff)) | (((((o[i] >> 8 & 0xff) * k / 255) << 8) + (s & 0xff00)) & 0xff00);
-				continue;
-			}
-			switch (rop) {
-			case 0x000042: o[i] = 0; break;
-			case 0xff0062: o[i] = 0xffffff; break;
-			case 0xf00021: o[i] = pat; break;
-			case 0x550009: o[i] ^= 0xffffff; break;
-			case 0x5a0049: o[i] ^= pat; break;
-			case 0xee0086: o[i] |= s; break;
-			case 0x8800c6: o[i] &= s | 0xff000000; break;
-			case 0x660046: o[i] ^= s & 0xffffff; break;
-			case 0x330008: o[i] = ~s; break;
-			case 0xbb0226: o[i] |= ~s; break;
-			default: o[i] = s;
-			}
+		if (dedans && plein) s = src + (size_t)yy * sw + u0;
+		else if (!dedans) {
+			if (!vide) vide = calloc(n, 4);
+			s = vide;
+		} else {
+			const uint32_t *row = src + (size_t)yy * sw;
+			if (col) for (int k = 0; k < n; k++) ligne[k] = col[k] < 0 ? 0 : row[col[k]];
+			else { memset(ligne, 0, (size_t)n * 4); if (hi > lo) memcpy(ligne + lo, row + u0 + lo, (size_t)(hi - lo) * 4); }
+			s = ligne;
 		}
+		if (melange) melange_ligne(o, s, n, alpha, force);
+		else rop_ligne(o, s, n, rop, pat, key);
 	}
+	free(ligne);
+	free(col);
+	free(vide);
 	free(copy);
 }
-static void transfer(DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, uint32_t rop, uint32_t key, bool alpha) {
+static void transfer(DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, uint32_t rop, uint32_t key, bool alpha, int force) {
 	if (!d) return;
-	if (s && s->memory) dib_pull(s->bmp);
-	if (d->memory) dib_pull(d->bmp);
-	blit_rop(d, x, y, w, h, s ? s->px : NULL, s ? s->w : 0, s ? s->h : 0, s ? X(s, sx) : 0, s ? Y(s, sy) : 0, cw, ch, rop & 0xffffff, key, alpha);
+	int ux = s ? X(s, sx) : 0, uy = s ? Y(s, sy) : 0;
+	if (s && s->memory) dib_pull_z(s->bmp, rect(imin(ux, ux + cw), imin(uy, uy + ch), abs(cw), abs(ch)));
+	zone = intersect(rect(X(d, imin(x, x + w)), Y(d, imin(y, y + h)), abs(w), abs(h)), PARTOUT);
+	if (d->memory) dib_pull_z(d->bmp, zone);
+	blit_rop(d, x, y, w, h, s ? s->px : NULL, s ? s->w : 0, s ? s->h : 0, ux, uy, cw, ch, rop & 0xffffff, key, alpha, force);
 	end(d);
 }
-W(BOOL, PatBlt, DC *d, int x, int y, int w, int h, DWORD rop) { transfer(d, x, y, w, h, NULL, 0, 0, w, h, rop, ~0u, false); return 1; }
-W(BOOL, BitBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, DWORD rop) { if (w > 0 && h > 0) transfer(d, x, y, w, h, s, sx, sy, w, h, rop, ~0u, false); return 1; }
-W(BOOL, StretchBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, DWORD rop) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, rop, ~0u, false); return 1; }
-W(BOOL, TransparentBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, uint32_t key) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, 0xcc0020, colorref(key) & 0xffffff, false); return 1; }
+W(BOOL, PatBlt, DC *d, int x, int y, int w, int h, DWORD rop) { transfer(d, x, y, w, h, NULL, 0, 0, w, h, rop, ~0u, false, -1); return 1; }
+W(BOOL, BitBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, DWORD rop) { if (w > 0 && h > 0) transfer(d, x, y, w, h, s, sx, sy, w, h, rop, ~0u, false, -1); return 1; }
+W(BOOL, StretchBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, DWORD rop) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, rop, ~0u, false, -1); return 1; }
+W(BOOL, TransparentBlt, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, uint32_t key) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, 0xcc0020, colorref(key) & 0xffffff, false, -1); return 1; }
 ALIAS(GdiTransparentBlt, w_TransparentBlt)
-W(BOOL, AlphaBlend, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, DWORD bf) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, 0xcc0020, ~0u, bf >> 24 & 1); return 1; }
+W(BOOL, AlphaBlend, DC *d, int x, int y, int w, int h, DC *s, int sx, int sy, int cw, int ch, DWORD bf) { transfer(d, x, y, w, h, s, sx, sy, cw, ch, 0xcc0020, ~0u, bf >> 24 & 1, bf >> 16 & 255); return 1; }
 ALIAS(GdiAlphaBlend, w_AlphaBlend)
 static int dib_draw(DC *d, int x, int y, int w, int h, int sx, int sy, int cw, int ch, const void *bits, const BmpHead *bi, unsigned usage, uint32_t rop) {
 	Gdi t;
 	uint32_t *px = dib_image(bi, bits, usage, &t);
 	if (!px) return 0;
-	if (d->memory) dib_pull(d->bmp);
+	zone = intersect(rect(X(d, imin(x, x + w)), Y(d, imin(y, y + h)), abs(w), abs(h)), PARTOUT);
+	if (d->memory) dib_pull_z(d->bmp, zone);
 	// sy part du bas pour une image a l'endroit DIB (hauteur positive)
-	blit_rop(d, x, y, w, h, px, t.w, t.h, sx, t.topdown ? sy : t.h - sy - ch, cw, ch, rop & 0xffffff, ~0u, false);
+	blit_rop(d, x, y, w, h, px, t.w, t.h, sx, t.topdown ? sy : t.h - sy - ch, cw, ch, rop & 0xffffff, ~0u, false, -1);
 	end(d);
 	free(px);
 	return t.h;

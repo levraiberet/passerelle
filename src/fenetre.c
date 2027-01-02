@@ -222,7 +222,7 @@ enum { LOIN_MAX = 128 << 10, M_COPYDATA = 0x4a };
 typedef struct { uint32_t h, msg; uint64_t wp, lp; int32_t pid; uint32_t seq, n, pad; } Loin; // pid : a qui repondre, 0 = personne ; n : octets de WM_COPYDATA
 typedef struct { uintptr_t data; uint32_t n; void *p; } CopyData;
 static struct { uint32_t seq; LRESULT r; bool done; } waits[32]; // sous qlock
-static struct sockaddr_un prise(int pid) { struct sockaddr_un a = {.sun_family = AF_UNIX}; snprintf(a.sun_path, sizeof a.sun_path, "/tmp/.passerelle-%d", pid); return a; }
+static struct sockaddr_un prise(int pid) { struct sockaddr_un a = {.sun_family = AF_UNIX}; snprintf(a.sun_path, sizeof a.sun_path, "/dev/shm/passerelle-%u", getuid()); mkdir(a.sun_path, 0700); snprintf(a.sun_path, sizeof a.sun_path, "/dev/shm/passerelle-%u/f.%d", getuid(), pid); return a; }
 static bool loin_ok(unsigned msg) { return !msg || msg == 0x10 || msg == 0x111 || msg >= 0x400; }
 static bool loin_poste(int pid, const Loin *l, const void *data) {
 	struct sockaddr_un a = prise(pid);

@@ -46,7 +46,7 @@ float son_ech(const SonFmt *f, const uint8_t *p) {
 	default: { int32_t v; memcpy(&v, p, 4); return v / 2147483648.0f; }
 	}
 }
-void son_trame(const SonFmt *f, const uint8_t *p, float *lr) {
+void son_trame_autre(const SonFmt *f, const uint8_t *p, float *lr) {
 	if (f->ch == 2) { lr[0] = son_ech(f, p); lr[1] = son_ech(f, p + f->octets); return; }
 	if (f->ch == 1) { lr[0] = lr[1] = son_ech(f, p); return; }
 	// plus de deux canaux : avant gauche et droit, le centre et les arrieres attenues (ordre de Windows)
@@ -63,27 +63,6 @@ void son_trame(const SonFmt *f, const uint8_t *p, float *lr) {
 		else lr[1] += 0.708f * v;
 	}
 }
-int son_reech(Reech *r, double pas, int ch, SonSuivant suivant, void *ctx, float *out, int n) {
-	int i = 0;
-	size_t t = ch * sizeof(float);
-	while (i < n) {
-		while (r->n < 2 && suivant(ctx, r->n ? r->suite : r->cur)) r->n++;
-		if (!r->n) break;
-		if (r->frac >= 1) {
-			if (r->n == 2) memcpy(r->cur, r->suite, t);
-			r->n--;
-			r->frac -= 1;
-			continue;
-		}
-		const float *b = r->n == 2 ? r->suite : r->cur;
-		float f = r->frac;
-		for (int c = 0; c < ch; c++) out[i * ch + c] = r->cur[c] + (b[c] - r->cur[c]) * f;
-		r->frac += pas;
-		i++;
-	}
-	return i;
-}
-
 // --- sorties -------------------------------------------------------------------------------------------------------
 enum { S_RIEN, S_FICHIER, S_ALSA, S_TUBE };
 static int sorte = -1;

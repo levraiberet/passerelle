@@ -16,9 +16,13 @@ $R fond.rc -O coff -o $B/fond.res && $G -O2 -static -o $B/fond.exe fond.c $B/fon
 $G -O2 -static -o $B/apc.exe apc.c -lws2_32 && $G -O2 -static -o $B/certs.exe certs.c -lcrypt32 -lwintrust && $G -O2 -static -o $B/dns.exe dns.c -ldnsapi -lws2_32 && $G -O2 -static -o $B/redirection.exe redirection.c
 $R $([ "$X" = i686-w64-mingw32 ] && echo -DBITS32) -I . invoke.rc -O coff -o $B/invoke.res && $G -O2 -static -o $B/invoke.exe invoke.c $B/invoke.res -loleaut32 -lole32 -luuid && rm $B/invoke.res
 $G -O2 -static -o $B/delphi.exe delphi.c -lgdi32
-$G -O2 -static -o $B/attente.exe attente.c && $G -O2 -static -o $B/fuite.exe fuite.c
+$G -O2 -static -o $B/attente.exe attente.c && $G -O2 -static -o $B/fuite.exe fuite.c && $G -O2 -static -o $B/perce.exe perce.c
 $G -O2 -static -o $B/fils2.exe fils2.c -lpsapi && $G -O2 -static -o $B/vitesse.exe vitesse.c
 $G -O2 -static -o $B/ntfichiers.exe ntfichiers.c && $G -O2 -static -o $B/chemins.exe chemins.c
+$G -O2 -static -o $B/banc_fichiers.exe banc_fichiers.c
+$G -O2 -static -o $B/banc_dessin.exe banc_dessin.c -lgdi32 -lmsimg32
+$G -O2 -static -o $B/banc_d2d.exe banc_d2d.c -ld2d1 -ldwrite -lgdi32 -lole32 -ldxguid
+$G -O2 -static -o $B/banc_son.exe banc_son.c -ldsound -ldxguid -lole32
 $G -O2 -static -o $B/son.exe son.c -lwinmm -lole32 -ldsound -ldinput8 -ldxguid -luuid
 # Go, s'il est la : sa bibliotheque standard parle beaucoup a ntdll, ws2_32 et crypt32
 ! command -v go > /dev/null || (cd go && CGO_ENABLED=0 GOOS=windows GOARCH=$([ "$X" = i686-w64-mingw32 ] && echo 386 || echo amd64) go build -trimpath -o "../$B/go.exe" .)

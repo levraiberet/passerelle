@@ -145,6 +145,9 @@ extern char exe_winpath[1024];
 // --- chemins et texte --------------------------------------------------------
 extern char c_root[512];
 void win2lin(const char *w, char *out, size_t n);
+struct stat;
+int win2lin_stat(const char *w, char *out, size_t n, struct stat *st); // et stat du resultat, en un appel s il existe
+int w2lin_stat(const wchar16 *w, char *out, size_t n, struct stat *st);
 void lin2win(const char *l, char *out, size_t n);
 void w2lin(const wchar16 *w, char *out, size_t n);
 size_t wlen(const wchar16 *s);

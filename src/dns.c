@@ -4,6 +4,7 @@
 #include <arpa/nameser.h>
 #include <netinet/in.h>
 #include <resolv.h>
+#include "garde.h"
 
 typedef struct Rec {
 	struct Rec *next;
@@ -85,7 +86,7 @@ static int query(const char *name, uint16_t type, DWORD options, Rec **out, int 
 	res_init();
 	int n = res_mkquery(0, name, 1, type, NULL, 0, NULL, q, sizeof q);
 	if (n < 0) return 123;
-	n = res_send(q, n, a, sizeof a);
+	n = noms_envoie(q, n, a, sizeof a);
 	if (n < 0) return 1460; // ERROR_TIMEOUT
 	ns_msg msg;
 	if (ns_initparse(a, n > (int)sizeof a ? (int)sizeof a : n, &msg) < 0) return 9502; // DNS_ERROR_BAD_PACKET

@@ -342,16 +342,18 @@ void path_stroke(Path *o, const Path *p, const Stroke *st, float k) {
 }
 
 // --- peinture -----------------------------------------------------------------------------------
+// Sur le chemin de chaque point : fminf et fmaxf sont des appels a la libm, ces comparaisons non (un NaN donne le minimum).
+static inline float entre(float v, float lo, float hi) { return v > lo ? v < hi ? v : hi : lo; }
 static inline uint32_t premul(float r, float g, float b, float a) {
-	a = fminf(fmaxf(a, 0), 1);
-	#define Q(v) ((uint32_t)(fminf(fmaxf(v, 0), 1) * a * 255 + 0.5f))
+	a = entre(a, 0, 1);
+	#define Q(v) ((uint32_t)(entre(v, 0, 1) * a * 255 + 0.5f))
 	return (uint32_t)(a * 255 + 0.5f) << 24 | Q(r) << 16 | Q(g) << 8 | Q(b);
 	#undef Q
 }
 static float etend(float t, int mode) {
 	if (mode == 1) return t - floorf(t);
 	if (mode == 2) { t = fabsf(t - 2 * floorf(t / 2)); return t > 1 ? 2 - t : t; }
-	return fminf(fmaxf(t, 0), 1);
+	return entre(t, 0, 1);
 }
 static uint32_t degrade(const Peint *p, float t) {
 	const Arret *a = p->arrets;
@@ -367,7 +369,8 @@ static uint32_t degrade(const Peint *p, float t) {
 	}
 	return premul(c[0], c[1], c[2], c[3] * p->opacite);
 }
-static int indice(int v, int lo, int hi, int mode) { // hi exclu
+static inline int indice(int v, int lo, int hi, int mode) { // hi exclu
+	if (v >= lo && v < hi) return v;
 	int n = hi - lo;
 	if (n <= 0) return lo;
 	v -= lo;
@@ -379,7 +382,7 @@ static int indice(int v, int lo, int hi, int mode) { // hi exclu
 static uint32_t image(const Peint *p, float u, float v) {
 	int x0 = imax((int)p->borne.l, 0), y0 = imax((int)p->borne.t, 0), x1 = imin((int)ceilf(p->borne.r), p->w), y1 = imin((int)ceilf(p->borne.b), p->h);
 	if (x1 <= x0 || y1 <= y0) return 0;
-	u = fminf(fmaxf(u, -1e7f), 1e7f); v = fminf(fmaxf(v, -1e7f), 1e7f);
+	u = entre(u, -1e7f, 1e7f); v = entre(v, -1e7f, 1e7f);
 	uint32_t c;
 	if (p->proche) c = p->px[(size_t)indice((int)floorf(v), y0, y1, p->ey) * p->w + indice((int)floorf(u), x0, x1, p->ex)];
 	else {
@@ -388,10 +391,15 @@ static uint32_t image(const Peint *p, float u, float v) {
 		int fu = (int)((u - iu) * 256), fv = (int)((v - iv) * 256);
 		int xa = indice(iu, x0, x1, p->ex), xb = indice(iu + 1, x0, x1, p->ex);
 		const uint32_t *a = p->px + (size_t)indice(iv, y0, y1, p->ey) * p->w, *b = p->px + (size_t)indice(iv + 1, y0, y1, p->ey) * p->w;
-		c = 0;
-		for (int s = 0; s < 32; s += 8) {
-			int haut = (a[xa] >> s & 255) * (256 - fu) + (a[xb] >> s & 255) * fu, bas = (b[xa] >> s & 255) * (256 - fu) + (b[xb] >> s & 255) * fu;
-			c |= (uint32_t)((haut * (256 - fv) + bas * fv + 32768) >> 16) << s;
+		if (!fu && !fv) c = a[xa]; // pile sur un point : image posee a sa taille
+		else { // deux voies a la fois, dans les deux moities d'un mot de 64 bits : meme calcul que voie par voie
+			#define DEUX(v, s) (((uint64_t)((v) >> (s) & 255)) | (uint64_t)((v) >> ((s) + 16) & 255) << 32)
+			c = 0;
+			for (int s = 0; s < 16; s += 8) {
+				uint64_t haut = DEUX(a[xa], s) * (256 - fu) + DEUX(a[xb], s) * fu, bas = DEUX(b[xa], s) * (256 - fu) + DEUX(b[xb], s) * fu;
+				uint64_t r = haut * (256 - fv) + bas * fv + 0x0000800000008000ull;
+				c |= (uint32_t)(r >> 16 & 255) << s | (uint32_t)(r >> 48 & 255) << (s + 16);
+			}
 		}
 	}
 	if (p->opaque) c |= 0xff000000;
@@ -422,23 +430,38 @@ static inline uint32_t mul8(uint32_t c, uint32_t k) { // chaque octet * k / 255,
 	b = (b + (b >> 8 & 0x00ff00ff)) & 0xff00ff00;
 	return a | b;
 }
-typedef struct { Surf *s; const Peint *paint; uint32_t uni; bool aliased; const uint8_t *lut; int x0, y0, x1, y1; } Rendu;
-static void bandes(int y, int n, const FT_Span *sp, void *d) {
+typedef struct { Surf *s; const Peint *paint; uint32_t uni; bool aliased, par_ligne; const uint8_t *lut; int x0, y0, x1, y1; } Rendu;
+__attribute__((optimize("O3"), flatten)) static void bandes(int y, int n, const FT_Span *sp, void *d) {
 	Rendu *r = d;
 	if (y < r->y0 || y >= r->y1) return;
+	const Peint *p = r->paint;
+	int x0 = r->x0, x1 = r->x1, l = r->s->w;
+	uint8_t *masque = r->s->mask;
+	uint32_t *ligne = r->s->px + (size_t)y * l, uni = r->uni;
 	for (; n > 0; n--, sp++) {
-		int a = imax(sp->x, r->x0), b = imin(sp->x + sp->len, r->x1);
+		int a = imax(sp->x, x0), b = imin(sp->x + sp->len, x1);
 		uint32_t cov = sp->coverage;
 		if (r->aliased) cov = cov >= 128 ? 255 : 0;
 		else if (r->lut) cov = r->lut[cov];
-		if (!cov) continue;
-		if (r->s->mask) { if (b > a) memset(r->s->mask + (size_t)y * r->s->w + a, cov, b - a); continue; }
-		uint32_t *o = r->s->px + (size_t)y * r->s->w;
-		for (int x = a; x < b; x++) {
-			uint32_t c = r->paint->kind ? echantillon(r->paint, x, y) : r->uni;
+		if (!cov || b <= a) continue;
+		if (masque) { memset(masque + (size_t)y * l + a, cov, b - a); continue; }
+		uint32_t *restrict o = ligne + a;
+		int k = b - a;
+		if (!p->kind) { // une seule couleur pour toute la bande
+			uint32_t c = cov < 255 ? mul8(uni, cov) : uni, reste = 255 - (c >> 24);
+			if (!reste) for (int i = 0; i < k; i++) o[i] = c;
+			else for (int i = 0; i < k; i++) o[i] = c + mul8(o[i], reste);
+		} else if (r->par_ligne) { // degrade dont la couleur ne depend pas de x (de haut en bas, le plus courant)
+			uint32_t c = echantillon(p, a, y);
+			if (cov < 255) c = mul8(c, cov);
+			uint32_t reste = 255 - (c >> 24);
+			if (!reste) for (int i = 0; i < k; i++) o[i] = c;
+			else for (int i = 0; i < k; i++) o[i] = c + mul8(o[i], reste);
+		} else for (int i = 0; i < k; i++) {
+			uint32_t c = echantillon(p, a + i, y);
 			if (cov < 255) c = mul8(c, cov);
 			uint32_t al = c >> 24;
-			o[x] = al == 255 ? c : c + mul8(o[x], 255 - al);
+			o[i] = al == 255 ? c : c + mul8(o[i], 255 - al);
 		}
 	}
 }
@@ -447,6 +470,7 @@ void raster(Surf *s, const Path *p, const Mx *m, RectF clip, const Peint *paint,
 		.x0 = imax((int)floorf(clip.l + 0.5f), 0), .y0 = imax((int)floorf(clip.t + 0.5f), 0),
 		.x1 = imin((int)floorf(clip.r + 0.5f), s->w), .y1 = imin((int)floorf(clip.b + 0.5f), s->h)};
 	if (r.x1 <= r.x0 || r.y1 <= r.y0 || !p->np || p->np > 30000) return;
+	if (paint && paint->kind == 1) { float dx = paint->p1.x - paint->p0.x, dy = paint->p1.y - paint->p0.y; r.par_ligne = (dx == 0 && paint->inv.b == 0) || (dy == 0 && paint->inv.a == 0); }
 	if (paint && !paint->kind) r.uni = premul(paint->c[0], paint->c[1], paint->c[2], paint->c[3] * paint->opacite);
 	uint8_t lut[256];
 	if (gamma != 1) { for (int i = 0; i < 256; i++) lut[i] = (uint8_t)(powf(i / 255.f, gamma) * 255 + 0.5f); r.lut = lut; }

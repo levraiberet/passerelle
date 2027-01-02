@@ -86,6 +86,27 @@ jobs:
           PASSERELLE=$PWD/passerelle/passerelle bash essais/comparer.sh lancer a/windows/essais/bin32 here32
           LIGNES=40 bash essais/comparer.sh diff a/windows/reference32 here32
 
+  # A hostile program against the sandbox. Ubuntu's restriction on namespaces stays on for the first run.
+  sandbox:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: a
+      - run: tar xzf a/passerelle-linux-x86_64/passerelle-linux-x86_64.tar.gz
+      - name: As Ubuntu ships it
+        run: |
+          python3 essais/bac.py passerelle/passerelle a/windows/essais/bin
+          python3 essais/bac.py passerelle/passerelle a/windows/essais/bin32
+      - name: With namespaces allowed
+        if: always()
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 essais/bac.py passerelle/passerelle a/windows/essais/bin
+          python3 essais/bac.py passerelle/passerelle a/windows/essais/bin32
+
   # The action and the image, as a user would call them.
   package:
     needs: [build, windows]
@@ -119,7 +140,7 @@ jobs:
   # A tag publishes the archive and the image that have just passed every check above.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [compare, package]
+    needs: [compare, package, sandbox]
     runs-on: ubuntu-latest
     permissions:
       contents: write

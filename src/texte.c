@@ -1,7 +1,7 @@
 // UTF-16 <-> UTF-8 (la page de codes "ANSI" des programmes est UTF-8), chemins Windows <-> Linux, environnement.
 #include "passe.h"
 #include "vite.h"
-#include <dirent.h>
+#include "casse.h"
 
 char c_root[512];
 char **envv;
@@ -83,29 +83,6 @@ wchar16 *u16dup(const char *s) {
 	return w;
 }
 
-// Windows ne distingue pas la casse : on corrige chaque composant qui n'existe pas tel quel.
-static void fix_case(char *p) {
-	struct stat st;
-	if (!lstat(p, &st)) return;
-	for (char *a = p + 1; *a;) {
-		char *b = strchr(a, '/');
-		if (b) *b = 0;
-		if (lstat(p, &st)) {
-			char save = a[-1];
-			a[-1] = 0;
-			DIR *d = opendir(a - 1 == p ? "/" : p[0] ? p : ".");
-			a[-1] = save;
-			struct dirent *e;
-			bool ok = false;
-			while (d && (e = readdir(d))) if (!strcasecmp(e->d_name, a)) { memcpy(a, e->d_name, strlen(a)); ok = true; break; }
-			if (d) closedir(d);
-			if (!ok) { if (b) *b = '/'; return; }
-		}
-		if (!b) return;
-		*b = '/';
-		a = b + 1;
-	}
-}
 // C:\ -> dossier de l'utilisateur, Z:\ -> racine Linux. Les chemins "/..." existants restent des chemins Linux.
 #ifdef __i386__
 __thread bool wow_off; // Wow64DisableWow64FsRedirection, fil par fil
@@ -131,7 +108,7 @@ static const char *wow64(const char *w, char *tmp, size_t n) {
 	return tmp;
 }
 #endif
-void win2lin(const char *w, char *out, size_t n) {
+static void traduit(const char *w, char *out, size_t n) {
 	if (!strncmp(w, "\\\\?\\", 4) || !strncmp(w, "\\??\\", 4)) w += 4;
 	else if (!strncmp(w, "\\\\.\\", 4) && ((w[4] && w[5] == ':') || !strcasecmp(w + 4, "nul") || !strcasecmp(w + 4, "con"))) w += 4;
 	const char *root = "";
@@ -158,14 +135,21 @@ void win2lin(const char *w, char *out, size_t n) {
 	for (char *p = out + strlen(root); *p; p++) if (*p == '\\') *p = '/';
 	size_t l = strlen(out);
 	while (l > 1 && out[l - 1] == '/') out[--l] = 0;
-	if (*out) fix_case(out);
 }
-void w2lin(const wchar16 *w, char *out, size_t n) {
-	char t[4096];
-	if (u16_to_u8(w, -1, t, sizeof t - 1) >= (int)sizeof t - 1) t[0] = 0;
-	t[sizeof t - 1] = 0;
-	win2lin(t, out, n);
+void win2lin(const char *w, char *out, size_t n) { traduit(w, out, n); if (*out) casse_disque(out, false); }
+// Traduction et stat d'un coup : un nom ecrit comme sur le disque ne coute qu'un appel Linux.
+int win2lin_stat(const char *w, char *out, size_t n, struct stat *st) {
+	traduit(w, out, n);
+	if (!stat(out, st)) return 0;
+	if ((errno != ENOENT && errno != ENOTDIR) || !*out || !casse_disque(out, true)) return -1;
+	return stat(out, st);
 }
+static void w_court(const wchar16 *w, char t[4096]) {
+	if (u16_to_u8(w, -1, t, 4095) >= 4095) t[0] = 0;
+	t[4095] = 0;
+}
+void w2lin(const wchar16 *w, char *out, size_t n) { char t[4096]; w_court(w, t); win2lin(t, out, n); }
+int w2lin_stat(const wchar16 *w, char *out, size_t n, struct stat *st) { char t[4096]; w_court(w, t); return win2lin_stat(t, out, n, st); }
 void lin2win(const char *l, char *out, size_t n) {
 	size_t r = strlen(c_root);
 	if (r && !strncmp(l, c_root, r) && (!l[r] || l[r] == '/')) snprintf(out, n, "C:%s", l[r] ? l + r : "\\");

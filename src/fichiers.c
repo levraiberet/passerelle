@@ -106,11 +106,12 @@ W(BOOL, SetStdHandle, DWORD n, HANDLE h) { int i = -10 - (int)n; if (i < 0 || i 
 // --- fichiers -----------------------------------------------------------------------
 uint64_t filetime_of(int64_t sec, long nsec) { return (uint64_t)(sec + 11644473600ll) * 10000000ull + nsec / 100; }
 static struct timespec timespec_of(uint64_t ft) { return (struct timespec){(time_t)(ft / 10000000) - 11644473600ll, ft % 10000000 * 100}; }
-static HANDLE open_lin(const char *path, DWORD access, DWORD creation, DWORD flags) {
+// « vu » : resultat du stat deja fait par win2lin_stat, ou NULL s'il n'y a rien a ce nom
+static HANDLE open_lin(const char *path, const struct stat *vu, DWORD access, DWORD creation, DWORD flags) {
 	int f = access & 0x40000000 || access & 0x10000000 || access & 0x6 ? (access & 0x80000001 || access & 0x10000000 ? O_RDWR : O_WRONLY) : O_RDONLY;
 	if (access & 4 && !(access & 2) && !(access & 0x40000000)) f |= O_APPEND;
 	struct stat st;
-	bool existed = !stat(path, &st);
+	bool existed = vu != NULL;
 	switch (creation) {
 	case 1: f |= O_CREAT | O_EXCL; break;          // CREATE_NEW
 	case 2: f |= O_CREAT | O_TRUNC; break;         // CREATE_ALWAYS
@@ -118,7 +119,7 @@ static HANDLE open_lin(const char *path, DWORD access, DWORD creation, DWORD fla
 	case 5: f |= O_TRUNC; break;                   // TRUNCATE_EXISTING
 	}
 	if (flags & 0x80000000) f |= O_SYNC;
-	if (existed && S_ISDIR(st.st_mode)) {
+	if (existed && S_ISDIR(vu->st_mode)) {
 		if (!(flags & 0x02000000)) { SETERR(5); return (HANDLE)-1; }
 		f = O_RDONLY | O_DIRECTORY;
 	}
@@ -150,16 +151,18 @@ W(HANDLE, CreateFileW, const wchar16 *name, DWORD access, DWORD share, void *sa,
 	HANDLE t = pipe_open(u, access);
 	free(u);
 	if (t) return t;
-	w2lin(name, p, sizeof p);
-	return open_lin(p, access, creation, flags);
+	struct stat st;
+	bool existe = !w2lin_stat(name, p, sizeof p, &st);
+	return open_lin(p, existe ? &st : NULL, access, creation, flags);
 }
 W(HANDLE, CreateFileA, const char *name, DWORD access, DWORD share, void *sa, DWORD creation, DWORD flags, HANDLE tmpl) {
 	(void)share; (void)sa; (void)tmpl;
 	char p[4096];
 	HANDLE t = pipe_open(name, access);
 	if (t) return t;
-	win2lin(name, p, sizeof p);
-	return open_lin(p, access, creation, flags);
+	struct stat st;
+	bool existe = !win2lin_stat(name, p, sizeof p, &st);
+	return open_lin(p, existe ? &st : NULL, access, creation, flags);
 }
 W(HANDLE, CreateFile2, const wchar16 *name, DWORD access, DWORD share, DWORD creation, void *ex) { (void)ex; return w_CreateFileW(name, access, share, 0, creation, 0, 0); }
 typedef struct { uintptr_t internal, high; uint32_t off, offh; HANDLE event; } Overlapped;
@@ -248,9 +251,9 @@ static uint32_t attrs(const struct stat *st, const char *name) {
 	if (s[0] == '.' && s[1] && strcmp(s, "..")) a |= 2;
 	return a;
 }
-static DWORD attr_lin(const char *p) { struct stat st; if (stat(p, &st)) { set_errno_last(); return ~0u; } return attrs(&st, p); }
-W(DWORD, GetFileAttributesW, const wchar16 *n) { char p[4096]; w2lin(n, p, sizeof p); return attr_lin(p); }
-W(DWORD, GetFileAttributesA, const char *n) { char p[4096]; win2lin(n, p, sizeof p); return attr_lin(p); }
+static DWORD attr_lin(int r, const struct stat *st, const char *p) { if (r) { set_errno_last(); return ~0u; } return attrs(st, p); }
+W(DWORD, GetFileAttributesW, const wchar16 *n) { char p[4096]; struct stat st; int r = w2lin_stat(n, p, sizeof p, &st); return attr_lin(r, &st, p); }
+W(DWORD, GetFileAttributesA, const char *n) { char p[4096]; struct stat st; int r = win2lin_stat(n, p, sizeof p, &st); return attr_lin(r, &st, p); }
 typedef struct { uint32_t attr; uint32_t ct[2], at[2], wt[2]; uint32_t hi, lo; } FileData;
 static void times(uint32_t *ct, uint32_t *at, uint32_t *wt, const struct stat *st) {
 	uint64_t c = filetime_of(st->st_ctim.tv_sec, st->st_ctim.tv_nsec), a = filetime_of(st->st_atim.tv_sec, st->st_atim.tv_nsec), m = filetime_of(st->st_mtim.tv_sec, st->st_mtim.tv_nsec);
@@ -258,16 +261,15 @@ static void times(uint32_t *ct, uint32_t *at, uint32_t *wt, const struct stat *s
 	if (at) memcpy(at, &a, 8);
 	if (wt) memcpy(wt, &m, 8);
 }
-static BOOL attr_ex(const char *p, FileData *d) {
-	struct stat st;
-	if (stat(p, &st)) { set_errno_last(); return 0; }
-	d->attr = attrs(&st, p);
-	times(d->ct, d->at, d->wt, &st);
-	d->hi = (uint64_t)st.st_size >> 32; d->lo = st.st_size;
+static BOOL attr_ex(int r, const struct stat *st, const char *p, FileData *d) {
+	if (r) { set_errno_last(); return 0; }
+	d->attr = attrs(st, p);
+	times(d->ct, d->at, d->wt, st);
+	d->hi = (uint64_t)st->st_size >> 32; d->lo = st->st_size;
 	return 1;
 }
-W(BOOL, GetFileAttributesExW, const wchar16 *n, int k, FileData *d) { (void)k; char p[4096]; w2lin(n, p, sizeof p); return attr_ex(p, d); }
-W(BOOL, GetFileAttributesExA, const char *n, int k, FileData *d) { (void)k; char p[4096]; win2lin(n, p, sizeof p); return attr_ex(p, d); }
+W(BOOL, GetFileAttributesExW, const wchar16 *n, int k, FileData *d) { (void)k; char p[4096]; struct stat st; int r = w2lin_stat(n, p, sizeof p, &st); return attr_ex(r, &st, p, d); }
+W(BOOL, GetFileAttributesExA, const char *n, int k, FileData *d) { (void)k; char p[4096]; struct stat st; int r = win2lin_stat(n, p, sizeof p, &st); return attr_ex(r, &st, p, d); }
 static BOOL set_attr(const char *p, DWORD a) {
 	struct stat st;
 	if (stat(p, &st)) { set_errno_last(); return 0; }
@@ -589,13 +591,11 @@ _Static_assert(sizeof(FindW) == 592, "WIN32_FIND_DATAW : un octet de trop ecrase
 typedef struct { DIR *d; char dir[4096], pat[512]; } Search;
 static BOOL next_match(Search *s, char *name, struct stat *st) {
 	struct dirent *e;
-	while ((e = readdir(s->d))) {
+	while (s->d && (e = readdir(s->d))) {
 		bool dots = !strcmp(e->d_name, ".") || !strcmp(e->d_name, "..");
 		if (strcmp(s->pat, "*") && strcmp(s->pat, "*.*") && fnmatch(s->pat, e->d_name, FNM_CASEFOLD | FNM_NOESCAPE)) continue;
 		if (dots && !strchr(s->pat, '*')) continue;
-		char p[4400];
-		snprintf(p, sizeof p, "%s/%s", s->dir, e->d_name);
-		if (stat(p, st) && lstat(p, st)) continue;
+		if (fstatat(dirfd(s->d), e->d_name, st, 0) && fstatat(dirfd(s->d), e->d_name, st, AT_SYMLINK_NOFOLLOW)) continue;
 		snprintf(name, 1024, "%s", e->d_name);
 		return 1;
 	}
@@ -622,6 +622,23 @@ static HANDLE find_first(const char *lin, const char *winpat, FindW *d) {
 	esc[o] = 0;
 	memcpy(s->pat, esc, o + 1);
 	(void)lin;
+	// sans joker, c'est une question sur un seul nom : un stat, pas de parcours du dossier
+	if (*slash && !strpbrk(slash, "*?") && strcmp(slash, ".") && strcmp(slash, "..") && strlen(winpat) < 4096) {
+		char p[4096];
+		struct stat st;
+		if (win2lin_stat(winpat, p, sizeof p, &st)) { // dossier absent ou seulement le nom
+			char *c = strrchr(p, '/');
+			if (c && c != p) { *c = 0; SETERR(stat(p, &st) ? 3 : 2); } else SETERR(2);
+			find_free(s);
+			return (HANDLE)-1;
+		}
+		const char *nom = strrchr(p, '/');
+		fill_find(d, nom ? nom + 1 : p, &st);
+		HANDLE h;
+		Obj *ob = obj_new(H_FIND, &h);
+		ob->data = s;
+		return h;
+	}
 	char dirw[4096];
 	snprintf(dirw, sizeof dirw, "%.*s", (int)(slash - winpat), winpat);
 	if (*dirw) win2lin(dirw, s->dir, sizeof s->dir); else strcpy(s->dir, ".");
@@ -965,7 +982,8 @@ W(uint32_t, NtCreateFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, int
 	}
 	if (!existed && opt & 1 && disp != 1 && disp != 4 && mkdir(p, 0755)) { set_errno_last(); return nt_last(io); }
 	DWORD flags = 0x02000000 | (opt & 0x30 ? 0 : 0x40000000) | (opt & 2 ? 0x80000000 : 0) | (opt & 0x1000 ? 0x04000000 : 0);
-	HANDLE t = open_lin(p, access, opt & 1 ? 3 : how[disp], flags);
+	struct stat vu;
+		HANDLE t = open_lin(p, stat(p, &vu) ? NULL : &vu, access, opt & 1 ? 3 : how[disp], flags);
 	if (t == (HANDLE)-1) return nt_last(io);
 	if (!existed && !(opt & 1) && attr & 1) fchmod(handle_to_fd(t), 0444);
 	*h = t;
@@ -1163,7 +1181,8 @@ W(HANDLE, ReOpenFile, HANDLE h, DWORD access, DWORD share, DWORD flags) {
 	Obj *o = obj_get(h, H_FILE);
 	if (!o) return (HANDLE)-1;
 	if (!o->data) { SETERR(5); return (HANDLE)-1; }
-	return open_lin(o->data, access, 3, flags);
+	struct stat vu;
+	return open_lin(o->data, stat(o->data, &vu) ? NULL : &vu, access, 3, flags);
 }
 W(BOOL, GetFileInformationByHandleEx, HANDLE h, int cls, uint8_t *b, DWORD n) {
 	static const uint8_t dir[] = {[10] = 37, [11] = 37, [14] = 2, [15] = 2};

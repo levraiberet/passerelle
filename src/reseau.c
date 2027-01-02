@@ -1,6 +1,7 @@
 // ws2_32 et mswsock : les sockets Windows sont des sockets Linux ; les constantes, les erreurs et les annonces changent.
 // Les evenements (WSAAsyncSelect, WSAEventSelect) et les operations superposees passent par le fil unique d'aio.c.
 #include "aio.h"
+#include "garde.h"
 #include <errno.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -555,7 +556,7 @@ static int resolve_addr(const char *node, const char *service, const WInfo *h, W
 		hint.ai_family = fam_in(h->family); hint.ai_socktype = h->socktype; hint.ai_protocol = h->protocol;
 		hint.ai_flags = (h->flags & (AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST)) | (h->flags & 8 ? AI_NUMERICSERV : 0);
 	}
-	int e = getaddrinfo(node, service, &hint, &r);
+	int e = noms_cherche(node, service, &hint, &r);
 	if (e) {
 		int w = e == EAI_AGAIN ? 11002 : e == EAI_SERVICE ? 10109 : e == EAI_SOCKTYPE ? 10044 : e == EAI_FAMILY ? 10047 : e == EAI_BADFLAGS ? 10022 : e == EAI_FAIL ? 11003 : 11001;
 		SETERR(w);
@@ -572,7 +573,7 @@ static int resolve_addr(const char *node, const char *service, const WInfo *h, W
 		if (i->ai_canonname) w->canon = strdup(i->ai_canonname);
 		*end = w; end = &w->next;
 	}
-	freeaddrinfo(r);
+	noms_libere(r);
 	return 0;
 }
 W(int, getaddrinfo, const char *node, const char *service, const WInfo *h, WInfo **out) { return resolve_addr(node, service, h, out); }
@@ -589,9 +590,12 @@ W(WHost *, gethostbyname, const char *n) {
 	static __thread WHost w;
 	static __thread char *none[1], *list[2];
 	static __thread uint32_t ip;
-	struct hostent *h = gethostbyname(n);
-	if (!h || h->h_addrtype != AF_INET) { SETERR(11001); return NULL; }
-	memcpy(&ip, h->h_addr_list[0], 4);
+	struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *r;
+	char moi[256];
+	if (!n || !*n) { if (gethostname(moi, sizeof moi)) return NULL; } // nom vide : cette machine
+	if (noms_cherche(n && *n ? n : moi, NULL, &hint, &r)) { SETERR(11001); return NULL; }
+	ip = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr;
+	noms_libere(r);
 	list[0] = (char *)&ip;
 	w = (WHost){(char *)n, none, AF_INET, 4, list};
 	return &w;

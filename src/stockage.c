@@ -675,7 +675,7 @@ W(long, StgCreateDocfile, const wchar16 *name, DWORD mode, DWORD reserved, void 
 	*out = NULL;
 	char path[4096];
 	if (name) w2lin(name, path, sizeof path);
-	else { snprintf(path, sizeof path, "/tmp/stg-%d-%llx.tmp", getpid(), (unsigned long long)(uintptr_t)out); mode |= 0x1000; }
+	else { snprintf(path, sizeof path, "%s/Windows/Temp/stg-%d-%llx.tmp", c_root, getpid(), (unsigned long long)(uintptr_t)out); mode |= 0x1000; }
 	if (!(mode & 3)) return STG(0xff); // STG_E_INVALIDFLAG
 	if (!(mode & 0x1000) && !access(path, F_OK)) return E_EXISTS;
 	Doc *d = calloc(1, sizeof *d);

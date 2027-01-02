@@ -73,12 +73,16 @@ static void usage(void) {
 		"       passerelle [options] package.msi [/qn] [PROPERTY=value]\n\n"
 		"Options for this launch:\n"
 		"  --no-network, --no-sound, --no-gamepads, --no-downloads   take one permission away\n"
+		"  --internet-only                only public addresses: not your local network, not this machine\n"
+		"  --local-only                   only your local network and this machine\n"
+		"  --no-folder, --read-only       current folder hidden, or visible but not writable\n"
 		"  --timing                       show how long the launch takes\n\n"
 		"Without running the program:\n"
 		"  --inspect program.exe [icon.png]     can it work, and what is missing\n"
 		"  --imports program.exe                functions it asks for; missing ones are marked *\n"
 		"  --permissions program.exe            what it may use, and why\n"
-		"  --permission NAME=on|off|auto program.exe   change one (network, sound, gamepads, downloads)\n", stderr);
+		"  --permission NAME=on|off|auto program.exe   change one\n"
+		"      network (also internet, local), sound, gamepads, downloads, folder (also read)\n", stderr);
 	exit(2);
 }
 static Module *load(const char *path) {

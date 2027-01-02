@@ -1,5 +1,6 @@
 // Dessin logiciel : aplats, coins arrondis, traits lisses, texte FreeType avec cache de glyphes.
 #include "bureau.h"
+#include "gfx_boucles.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_TRUETYPE_TABLES_H
@@ -81,11 +82,6 @@ void gfx_target(uint32_t *p, int w, int h) { px = p; pw = w; ph = h; clip = rect
 Rect gfx_clip(Rect r) { Rect old = clip; clip = intersect(clip, intersect(r, rect(0, 0, pw, ph))); return old; }
 void gfx_unclip(Rect old) { clip = old; }
 
-static inline uint32_t mix(uint32_t d, uint32_t c, uint32_t a) { // a : 0..256
-	uint32_t rb = ((d & 0xff00ff) * (256 - a) + (c & 0xff00ff) * a) >> 8;
-	uint32_t g = ((d & 0xff00) * (256 - a) + (c & 0xff00) * a) >> 8;
-	return (rb & 0xff00ff) | (g & 0xff00);
-}
 static inline uint32_t alpha(Color c) { uint32_t a = c >> 24; return a + (a >> 7); }
 static inline void put(int x, int y, Color c, float cov) {
 	if (cov <= 0) return;
@@ -99,39 +95,30 @@ void blit(const uint32_t *s, int sw, int sh, int x, int y, bool al) {
 	for (int j = r.y; j < r.y + r.h; j++) {
 		const uint32_t *f = s + (size_t)(j - y) * sw + r.x - x;
 		uint32_t *d = px + j * pw + r.x;
-		if (!al) { memcpy(d, f, r.w * 4); continue; }
-		for (int i = 0; i < r.w; i++) {
-			uint32_t c = f[i], a = c >> 24;
-			if (a == 255) d[i] = c;
-			else if (c) {
-				a = 256 - a;
-				uint32_t rb = (c & 0xff00ff) + (((d[i] & 0xff00ff) * a >> 8) & 0xff00ff), g = (c & 0xff00) + (((d[i] & 0xff00) * a >> 8) & 0xff00);
-				d[i] = (rb & 0xff00ff) | (g & 0xff00);
-			}
-		}
+		if (!al) memcpy(d, f, r.w * 4);
+		else b_pose(d, f, r.w);
 	}
 }
 // Fond d'ecran : la demi-image est agrandie sur place, avec un grain fixe qui evite les bandes.
 void gfx_wall(const uint8_t *small, int w, int h) {
 	CHRONO(G_BLIT);
-	static uint16_t sum[3][8192];
+	// La somme d'une ligne source avec elle-meme sert aux lignes paires ; une ligne impaire est la demi-somme de deux
+	// voisines (exacte : les valeurs sont paires). Chaque ligne source n'est preparee qu'une fois.
+	static uint16_t src[2][(8192 + 2) * 4], mid[(8192 + 2) * 4];
+	int have[2] = {-1, -1};
 	Rect r = intersect(rect(0, 0, imin(w, 8192), h), clip);
 	int sw = w / 2 + 2, end = r.x + r.w;
 	for (int y = r.y; y < r.y + r.h; y++) {
-		const uint8_t *a = small + (size_t)(y / 2) * sw * 3, *b = y & 1 ? a + sw * 3 : a;
-		uint32_t *o = px + (size_t)y * pw, hy = y * 668265263u;
-		for (int s = 0; s < 3; s++) for (int i = r.x / 2; i * 2 < end; i++) {
-			int p = a[i * 3 + s] + b[i * 3 + s], q = a[i * 3 + 3 + s] + b[i * 3 + 3 + s];
-			sum[s][i * 2] = 2 * p; sum[s][i * 2 + 1] = p + q;
+		int i0 = r.x / 2, i1 = (end + 1) / 2;
+		for (int k = y / 2; k <= (y + 1) / 2; k++)
+			if (have[k & 1] != k) { const uint8_t *a = small + (size_t)k * sw * 3; b_fond_somme(src[k & 1], a, a, i0, i1); have[k & 1] = k; }
+		const uint16_t *sum = src[(y / 2) & 1];
+		if (y & 1) {
+			const uint16_t *o = src[!((y / 2) & 1)];
+			for (int i = i0 * 8; i < i1 * 8; i++) mid[i] = (sum[i] + o[i]) >> 1;
+			sum = mid;
 		}
-		for (int x = r.x; x < end; x++) {
-			uint32_t n = x * 374761393u + hy;
-			n = (n ^ n >> 13) * 1274126177u; n ^= n >> 16;
-			int g = (int)(n & 3) - (int)(n >> 2 & 3) + 1 + (int)(n >> 8 & 3); // grain, surtout pres de 0
-			int c0 = (sum[0][x] + g) >> 2, c1 = (sum[1][x] + g) >> 2, c2 = (sum[2][x] + g) >> 2;
-			c0 = c0 < 0 ? 0 : c0 > 255 ? 255 : c0; c1 = c1 < 0 ? 0 : c1 > 255 ? 255 : c1; c2 = c2 < 0 ? 0 : c2 > 255 ? 255 : c2;
-			o[x] = c0 | c1 << 8 | c2 << 16;
-		}
+		b_fond(px + (size_t)y * pw, sum, r.x, end, y * 668265263u);
 	}
 }
 void blit_fade(const uint32_t *s, int sw, int sh, int x, int y, int rad, int a) {
@@ -143,7 +130,7 @@ void blit_fade(const uint32_t *s, int sw, int sh, int x, int y, int rad, int a) 
 		int dy = imax(rad - (j - y), rad - (y + sh - 1 - j)), cut = 0;
 		if (dy > 0) cut = rad - (int)sqrtf(imax(0, rad * rad - dy * dy)); // le coin ne recopie pas l'ancien fond
 		int l = imax(r.x, x + cut), e = imin(r.x + r.w, x + sw - cut);
-		for (int i = l; i < e; i++) d[i] = mix(d[i], f[i], a);
+		if (e > l) b_fondu(d + l, f + l, e - l, a);
 	}
 }
 void fill(Rect r, Color c) {
@@ -153,7 +140,7 @@ void fill(Rect r, Color c) {
 	for (int y = r.y; y < r.y + r.h; y++) {
 		uint32_t *p = px + y * pw + r.x;
 		if (a == 256) for (int i = 0; i < r.w; i++) p[i] = v;
-		else for (int i = 0; i < r.w; i++) p[i] = mix(p[i], v, a);
+		else b_voile(p, r.w, v, a);
 	}
 }
 
@@ -209,16 +196,25 @@ void shadow(Rect r, int rad, int spread, int strength) {
 	int off = spread / 4;
 	Rect s = rect(r.x, r.y + off, r.w, r.h);
 	Rect b = intersect(rect(s.x - spread, s.y - spread, s.w + 2 * spread, s.h + 2 * spread), clip);
+	// Le long des cotes, sous le coeur de la fenetre : les memes opacites a chaque ligne, calculees une fois.
+	uint16_t left[64], right[64]; // left[i] : colonne s.x - spread + 1 + i ; right[i] : colonne s.x + s.w + i
+	for (int i = 0; i < spread - 1; i++) { left[i] = lut[2 * (spread - 1 - i)]; right[i] = lut[2 * (i + 1)]; }
+	int l0 = imax(b.x, s.x - spread + 1), l1 = imin(b.x + b.w, s.x), r0 = imax(b.x, s.x + s.w), r1 = imin(b.x + b.w, s.x + s.w + spread - 1);
 	for (int y = b.y; y < b.y + b.h; y++) {
 		int dy = imax(imax(s.y + rad - y, y - (s.y + s.h - 1 - rad)), 0);
 		bool core = y >= r.y + rad && y < r.y + r.h - rad, covered = y >= r.y && y < r.y + r.h;
 		uint32_t *row = px + y * pw;
+		if (core && !dy && rad >= 0) {
+			if (l1 > l0) b_ombre(row + l0, left + (l0 - (s.x - spread + 1)), l1 - l0);
+			if (r1 > r0) b_ombre(row + r0, right + (r0 - (s.x + s.w)), r1 - r0);
+			continue;
+		}
 		int mid = imax(b.x, s.x + rad), mid_end = imin(b.x + b.w, s.x + s.w - rad);
 		for (int x = b.x; x < b.x + b.w; x++) {
 			if (core && x >= r.x && x < r.x + r.w) { x = r.x + r.w - 1; continue; }
 			if (x == mid && mid_end > mid) { // entre les coins : la meme opacite sur toute la ligne
 				float d = dy - rad;
-				if (!covered && d < spread) { uint32_t a = lut[d <= 0 ? 0 : (int)(2 * d)]; for (int k = mid; k < mid_end; k++) row[k] = mix(row[k], 0, a); }
+				if (!covered && d < spread) b_voile(row + mid, mid_end - mid, 0, lut[d <= 0 ? 0 : (int)(2 * d)]);
 				x = mid_end - 1;
 				continue;
 			}
@@ -233,6 +229,7 @@ void shadow(Rect r, int rad, int spread, int strength) {
 // --- verre : le fond flou, agrandi a la volee --------------------------------------------------
 static const uint32_t *mica;
 static int mw, mh;
+_Static_assert(MICA == 8, "b_verre suppose des carres de 8 points");
 void gfx_mica(const uint32_t *small, int w, int h) { mica = small; mw = w; mh = h; }
 void glass(Rect r, int rad, int corners) {
 	CHRONO(G_GLASS);
@@ -246,7 +243,16 @@ void glass(Rect r, int rad, int corners) {
 		uint32_t *p = px + y * pw, left = 0, right = 0;
 		int cell = -2;
 		bool top = y < r.y + rad, bottom = y >= r.y + r.h - rad;
+		// hors des coins, les carres entiers (x = 4 modulo 8) d'un coup
+		int from = b.x, to = b.x + b.w;
+		if (top || bottom) from = imax(from, r.x + rad), to = imin(to, r.x + r.w - rad);
 		for (int x = b.x; x < b.x + b.w; x++) {
+			if ((x & 7) == 4 && x >= from && x + 8 <= to && (x >> 3) + 1 < mw) {
+				int k = x >> 3;
+				b_verre(p + x, mix(a[k], c[k], wy), mix(a[k + 1], c[k + 1], wy));
+				x += 7;
+				continue;
+			}
 			int fx = imax(0, x * 256 / MICA - 128), x0 = imin(fx >> 8, mw - 1);
 			if (x0 != cell) {
 				cell = x0;
@@ -634,7 +640,7 @@ static void ink(const Glyph *g, int x, int base, Color c) {
 	for (int y = b.y; y < b.y + b.h; y++) {
 		const uint8_t *a = g->a + (y - r.y) * g->w + (b.x - r.x);
 		uint32_t *p = px + y * pw + b.x;
-		for (int i = 0; i < b.w; i++) if (a[i]) p[i] = mix(p[i], c, (a[i] + (a[i] >> 7)) * ca >> 8);
+		b_encre(p, a, b.w, c, ca);
 	}
 }
 void glyph(int font, int size, int x, int base, Color c, uint32_t cp) { ink(get(font, size, cp), x, base, c); }

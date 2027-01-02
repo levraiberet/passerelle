@@ -6,13 +6,17 @@
 #include "droits.h"
 #include "usage.h"
 
-static const char *const nom[NDROITS] = {"network", "sound", "gamepads", "downloads"};
-enum { AUTO, OUI, NON };
-static const char *const choix[] = {"auto", "on", "off"};
+static const char *const nom[NDROITS] = {"network", "sound", "gamepads", "downloads", "folder"};
+enum { AUTO, OUI, NON, INTERNET, LOCAL, LECTURE, NCHOIX };
+static const char *const choix[NCHOIX] = {"auto", "on", "off", "internet", "local", "read"};
+static bool permis(int d, int v) { return v <= NON || (d == DROIT_RESEAU && (v == INTERNET || v == LOCAL)) || (d == DROIT_DOSSIER && v == LECTURE); }
+static unsigned bits(int d, int v) { return v == NON ? 1u << d : v == INTERNET ? COUPE_INTERNET_SEUL : v == LOCAL ? COUPE_LOCAL_SEUL : v == LECTURE ? COUPE_LECTURE : 0; }
 
 static unsigned ici; // options de ce lancement (--no-network...)
 bool droits_option(const char *o) {
-	static const char *const sans[NDROITS] = {"--no-network", "--no-sound", "--no-gamepads", "--no-downloads"};
+	static const char *const sans[NDROITS] = {"--no-network", "--no-sound", "--no-gamepads", "--no-downloads", "--no-folder"};
+	static const struct { const char *o; unsigned b; } entre[] = {{"--internet-only", COUPE_INTERNET_SEUL}, {"--local-only", COUPE_LOCAL_SEUL}, {"--read-only", COUPE_LECTURE}};
+	for (int i = 0; i < 3; i++) if (!strcmp(o, entre[i].o)) { ici |= entre[i].b; return true; }
 	for (int d = 0; d < NDROITS; d++) if (!strcmp(o, sans[d])) { ici |= 1u << d; return true; }
 	return false;
 }
@@ -48,7 +52,9 @@ static void regles(const char *exe, int *r) {
 				size_t k = strlen(nom[d]);
 				if (strncmp(m + 1, nom[d], k) || m[1 + k] != '=' || cle < mieux[d]) continue;
 				mieux[d] = cle;
-				r[d] = !strncmp(m + 2 + k, "off", 3) ? NON : !strncmp(m + 2 + k, "on", 2) ? OUI : AUTO;
+				size_t n = strcspn(m + 2 + k, "\t\n");
+				r[d] = AUTO;
+				for (int v = 0; v < NCHOIX; v++) if (strlen(choix[v]) == n && !strncmp(m + 2 + k, choix[v], n) && permis(d, v)) r[d] = v;
 			}
 	}
 	free(t);
@@ -58,15 +64,16 @@ unsigned droits_coupes(const char *exe) {
 	int r[NDROITS] = {0};
 	unsigned non = ici;
 	regles(exe, r);
-	for (int d = 0; d < NDROITS; d++) if (r[d] == NON) non |= 1u << d;
+	for (int d = 0; d < NDROITS; d++) non |= bits(d, r[d]);
 	if (r[DROIT_RESEAU] == AUTO && sans_reseau(usage_programme(exe))) non |= 1u << DROIT_RESEAU;
+	if ((non & (COUPE_INTERNET_SEUL | COUPE_LOCAL_SEUL)) == (COUPE_INTERNET_SEUL | COUPE_LOCAL_SEUL)) non |= 1u << DROIT_RESEAU; // l'un et l'autre : rien
 	return non;
 }
 int droits_dit(const char *exe) {
 	int r[NDROITS] = {0}, u = usage_programme(exe);
 	regles(exe, r);
 	unsigned non = droits_coupes(exe);
-	bool sert[NDROITS] = {!sans_reseau(u), u & USAGE_SON, u & USAGE_SON, true};
+	bool sert[NDROITS] = {!sans_reseau(u), u & USAGE_SON, u & USAGE_SON, true, true};
 	printf("program\t%s\n", exe);
 	for (int d = 0; d < NDROITS; d++) printf("%s\t%s\t%s\t%s\n", nom[d], choix[r[d]], non >> d & 1 ? "off" : "on", sert[d] ? "used" : "unused");
 	return 0;
@@ -89,8 +96,8 @@ int droits_regle(const char *exe, const char *regle) {
 	const char *eg = strchr(regle, '=');
 	int d = 0, v = 0;
 	while (d < NDROITS && (!eg || strlen(nom[d]) != (size_t)(eg - regle) || strncmp(nom[d], regle, eg - regle))) d++;
-	while (eg && v < 3 && strcmp(eg + 1, choix[v])) v++;
-	if (d == NDROITS || v == 3) { fprintf(stderr, "passerelle: --permission network|sound|gamepads|downloads=on|off|auto program.exe\n"); return 2; }
+	while (eg && v < NCHOIX && strcmp(eg + 1, choix[v])) v++;
+	if (d == NDROITS || !eg || v == NCHOIX || !permis(d, v)) { fprintf(stderr, "passerelle: --permission NAME=on|off|auto program.exe\n  names: network (also internet, local), sound, gamepads, downloads, folder (also read)\n"); return 2; }
 	char p[4200], neuf[4300], cle[4096];
 	cle_de(exe, cle, sizeof cle);
 	if (strpbrk(cle, "\t\n") || !fichier(p, sizeof p)) { fprintf(stderr, "passerelle: permission not saved\n"); return 1; }

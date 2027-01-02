@@ -66,6 +66,8 @@ if [ -n "${E3D:-}" ]; then
 	if sh "$S/d3d/essai32.sh" "$(dirname "$P")" "$E3D" "$T/3d" > out 2>&1; then ok=$((ok+1)); echo "ok   3D 32 bits identique au 64 bits"
 	else ko=$((ko+1)); echo "RATE 3D 32 bits"; tail -20 out; fi
 fi
+[ ! -f "$E/banc_fichiers.exe" ] || essai "fichiers : casse, absents, grands dossiers" 0 'fichiers : 0 faux' "$E/banc_fichiers.exe" 1
+[ ! -f "$E/banc_dessin.exe" ] || essai "GDI : copies, melanges, rop comme sous Windows" 0 'dessin : 0 faux' "$E/banc_dessin.exe" 0
 [ ! -f "$E/redirection.exe" ] || essai "redirection SysWOW64 (32 bits) et Sysnative" 0 'redirection : 0 faux' "$E/redirection.exe"
 # sortie entiere comparee a celle du vrai Windows (essais/<nom>.attendu)
 pareil() {

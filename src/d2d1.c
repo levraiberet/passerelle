@@ -526,11 +526,12 @@ static void glyphes(Cible *c, const Glyphe *g, int n, float ox, float oy, const 
 	bool droit = fabsf(m.b) < 1e-5f && fabsf(m.c) < 1e-5f && m.d > 0;
 	Path tout = {0}, un = {0};
 	const Brosse *courante = NULL;
+	float droite = -1e30f; // bord droit, en points d'ecran, de ce qui attend d'etre rendu
 	for (int i = 0; i <= n; i++) {
 		const Brosse *b = i < n ? (g[i].effet && ((Dobj *)g[i].effet)->iid[1] == 0x2cd906a8 ? g[i].effet : br) : NULL;
+#define REND do { if (tout.n && courante) { Peint pt = peinture(courante, &m); raster(&c->s, &tout, &m, zone(c), &pt, c->taa == 3, 0.83f); } tout.n = tout.np = 0; droite = -1e30f; } while (0)
 		if (i == n || b != courante || tout.np > 8000) {
-			if (tout.n && courante) { Peint pt = peinture(courante, &m); raster(&c->s, &tout, &m, zone(c), &pt, c->taa == 3, 0.83f); }
-			tout.n = tout.np = 0;
+			REND;
 			courante = b;
 		}
 		if (i == n) break;
@@ -539,6 +540,14 @@ static void glyphes(Cible *c, const Glyphe *g, int n, float ox, float oy, const 
 		Mx mg;
 		un.n = un.np = 0;
 		glyphe_path(g[i].face, g[i].gi, &un, &mg, g[i].size, g[i].italic, x, y);
+		// FreeType redecoupe tout le trace a chaque bande trop pleine : une longue ligne se rend bien plus vite par paquets.
+		// On ne coupe qu'entre deux glyphes qui ne touchent aucune colonne commune, l'image est donc la meme.
+		if (droit && m.a > 0 && un.np) {
+			float min = 1e30f, max = -1e30f;
+			for (int k = 0; k < un.np; k++) { Pt q = mx_pt(&mg, un.p[k].x, un.p[k].y); float e = q.x * m.a + m.e; min = e < min ? e : min; max = e > max ? e : max; }
+			if (tout.np > 60 && floorf(min) > ceilf(droite)) REND;
+			droite = max > droite ? max : droite;
+		}
 		path_add(&tout, &un, &mg);
 	}
 	path_free(&tout); path_free(&un);
@@ -646,6 +655,9 @@ static WINAPI void sb_Get(Etat *e, DescEtat *d) { *d = (DescEtat){e->aa, e->taa,
 static WINAPI void sb_Set(Etat *e, const DescEtat *d) { e->aa = d->aa; e->taa = d->taa; e->t1 = d->t1; e->t2 = d->t2; e->mx = d->mx; }
 static WINAPI void rt_PushClip(Cible *c, const RectF *r, int aa) { pousse_zone(c, en_appareil(c, r)); }
 static WINAPI void rt_PopClip(Cible *c) { if (c->nclip) c->nclip--; }
+__attribute__((optimize("O3"))) static void aplat(uint32_t *restrict o, uint32_t p, int n) { for (int i = 0; i < n; i++) o[i] = p; }
+// Copie de points, avec un alpha force (0xff000000) ou non (0).
+__attribute__((optimize("O3"))) static void recopie(uint32_t *restrict o, const uint32_t *restrict s, int n, uint32_t force) { for (int i = 0; i < n; i++) o[i] = s[i] | force; }
 static WINAPI void rt_Clear(Cible *c, const Couleur *col) {
 	Couleur k = col ? *col : (Couleur){0, 0, 0, 0};
 	if (c->sans_alpha) k.a = 1;
@@ -653,8 +665,8 @@ static WINAPI void rt_Clear(Cible *c, const Couleur *col) {
 	#define Q(v) ((uint32_t)(fminf(fmaxf(v, 0), 1) * a * 255 + 0.5f))
 	uint32_t p = (uint32_t)(a * 255 + 0.5f) << 24 | Q(k.r) << 16 | Q(k.g) << 8 | Q(k.b);
 	RectF z = zone(c);
-	for (int y = imax((int)(z.t + 0.5f), 0); y < imin((int)(z.b + 0.5f), c->s.h); y++)
-		for (int x = imax((int)(z.l + 0.5f), 0); x < imin((int)(z.r + 0.5f), c->s.w); x++) c->s.px[(size_t)y * c->s.w + x] = p;
+	int x0 = imax((int)(z.l + 0.5f), 0), x1 = imin((int)(z.r + 0.5f), c->s.w);
+	for (int y = imax((int)(z.t + 0.5f), 0), y1 = imin((int)(z.b + 0.5f), c->s.h); y < y1 && x1 > x0; y++) aplat(c->s.px + (size_t)y * c->s.w + x0, p, x1 - x0);
 }
 
 // IWICBitmap du programme (ou le notre) : 3 GetSize, 4 GetPixelFormat, 7 CopyPixels, 8 Lock ; verrou : 4 GetStride, 5 GetDataPointer.
@@ -678,16 +690,11 @@ static void dc_echange(Cible *c, bool lire) {
 	if (!d || !d->px) return;
 	if (lire) dc_debut(d);
 	int x0 = c->dcr.left + d->ox - d->worg.x, y0 = c->dcr.top + d->oy - d->worg.y;
-	for (int y = 0; y < c->s.h; y++) {
-		int yy = y0 + y;
-		if (yy < 0 || yy >= d->h || yy < d->clip.y || yy >= d->clip.y + d->clip.h) continue;
-		for (int x = 0; x < c->s.w; x++) {
-			int xx = x0 + x;
-			if (xx < 0 || xx >= d->w || xx < d->clip.x || xx >= d->clip.x + d->clip.w) continue;
-			uint32_t *o = d->px + (size_t)yy * d->w + xx, *s = c->s.px + (size_t)y * c->s.w + x;
-			if (lire) *s = c->sans_alpha ? *o | 0xff000000 : *o;
-			else *o = *s;
-		}
+	Rect vu = intersect(rect(x0, y0, c->s.w, c->s.h), intersect(d->clip, rect(0, 0, d->w, d->h)));
+	for (int yy = vu.y; yy < vu.y + vu.h && vu.w > 0; yy++) {
+		uint32_t *o = d->px + (size_t)yy * d->w + vu.x, *s = c->s.px + (size_t)(yy - y0) * c->s.w + vu.x - x0;
+		if (lire) recopie(s, o, vu.w, c->sans_alpha ? 0xff000000 : 0);
+		else recopie(o, s, vu.w, 0);
 	}
 	if (!lire) dc_fin(d);
 }
@@ -699,14 +706,13 @@ static void montre(Cible *c) {
 	win_client(w, &cw, &ch);
 	DC *d = w_GetDC(c->hwnd);
 	if (!d) return;
-	for (int y = 0; d->px && y < ch; y++) {
-		int yy = y + d->oy;
-		if (yy < 0 || yy >= d->h || yy < d->clip.y || yy >= d->clip.y + d->clip.h) continue;
+	Rect vu = intersect(rect(d->ox, d->oy, cw, ch), intersect(d->clip, rect(0, 0, d->w, d->h)));
+	for (int yy = vu.y; d->px && yy < vu.y + vu.h && vu.w > 0; yy++) {
+		int y = yy - d->oy, x = vu.x - d->ox;
 		const uint32_t *s = c->s.px + (size_t)(ch == c->s.h ? y : (int64_t)y * c->s.h / ch) * c->s.w;
-		for (int x = 0; x < cw; x++) {
-			int xx = x + d->ox;
-			if (xx >= 0 && xx < d->w && xx >= d->clip.x && xx < d->clip.x + d->clip.w) d->px[(size_t)yy * d->w + xx] = s[cw == c->s.w ? x : (int64_t)x * c->s.w / cw] | 0xff000000;
-		}
+		uint32_t *o = d->px + (size_t)yy * d->w + vu.x;
+		if (cw == c->s.w) recopie(o, s + x, vu.w, 0xff000000);
+		else for (int i = 0; i < vu.w; i++) o[i] = s[(int64_t)(x + i) * c->s.w / cw] | 0xff000000;
 	}
 	w_ReleaseDC(c->hwnd, d);
 	if (teb()->tid == top_of(w)->tid) present_all(); else ecran_wake();

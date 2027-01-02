@@ -63,21 +63,31 @@ echo ':exe:M::MZ::/usr/local/bin/passerelle:' | sudo tee /proc/sys/fs/binfmt_mis
 ./program.exe
 ```
 
-## Limits of the sandbox
+## The sandbox
 
-- Some distributions, such as recent Ubuntu, forbid unprivileged user namespaces. The program then runs without file isolation, and a warning says so.
-- The current directory is visible and writable, unless it is your home directory itself.
-- The sandbox looks at what the program asks for and cuts the network, sound, 3D or the right to start other programs when it has no use for them. When in doubt, it leaves access. A program that uses the network can reach all of it, unless you say otherwise.
+This section describes the current source, which is newer than release 0.3.0.
 
-## Permissions
+| | By default | To change it |
+|---|---|---|
+| Your other files, SSH keys, running programs | hidden | not possible |
+| The folder you start the program from | read and write, unless it is your home directory | `--read-only`, `--no-folder` |
+| Network | cut when the program does not use it, otherwise open | `--no-network`, `--internet-only`, `--local-only` |
+| Sound, gamepads | only if the program uses them | `--permission` |
 
 ```sh
-passerelle --permissions program.exe              # what it may use, and why
-passerelle --permission network=off program.exe   # remember a choice: on, off or auto
-passerelle --no-network program.exe               # for this launch only
+passerelle --permissions program.exe                    # what it may use, and why
+passerelle --internet-only program.exe                  # the Internet, but not your router, NAS or this computer
+passerelle --read-only program.exe                      # may read the current folder, not change it
+passerelle --permission network=internet program.exe    # remember a choice
 ```
 
-Names: `network`, `sound`, `gamepads`, `downloads`.
+Permissions are `network` (`on`, `internet`, `local`, `off`), `folder` (`on`, `read`, `off`), `sound`, `gamepads` and `downloads` (`on`, `off`). `auto` returns to the default. Options without `--permission` apply to one launch.
+
+**Without namespaces.** Some distributions, such as recent Ubuntu, forbid unprivileged user namespaces. Passerelle then uses [Landlock](https://landlock.io) instead: your files stay unreadable, but the program can still learn that a path exists. If the kernel has neither, a warning says so and files are not isolated.
+
+**How the network limit works.** With `--internet-only` or `--local-only`, a small supervisor opens each TCP connection in place of the program, after checking the address. The program never gets to change it in between. UDP is closed, except for DNS lookups that passerelle makes itself, so QUIC and most online games do not work in these two modes.
+
+`essais/bac.py` checks all this with a hostile program that makes Linux system calls directly, in 32 and 64 bits, with namespaces and then with Landlock alone.
 
 Files are kept in `~/.passerelle/c`, the `C:` drive. Set `PASSERELLE_C` to use another folder.
 

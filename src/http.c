@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include "tls/protocole.h"
+#include "garde.h"
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -243,7 +244,7 @@ static int tcp_connect(H *r, const char *host, int port) {
 	char service[12];
 	snprintf(service, sizeof service, "%d", port);
 	struct addrinfo hint = {.ai_socktype = SOCK_STREAM}, *list, *a;
-	if (getaddrinfo(host, service, &hint, &list)) return E_NAME;
+	if (noms_cherche(host, service, &hint, &list)) return E_NAME;
 	int error = E_CONNECT;
 	for (a = list; a; a = a->ai_next) {
 		int fd = socket(a->ai_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
@@ -259,7 +260,7 @@ static int tcp_connect(H *r, const char *host, int port) {
 		if (ok) { r->fd = fd; error = 0; break; }
 		close(fd);
 	}
-	freeaddrinfo(list);
+	noms_libere(list);
 	return error;
 }
 // Lecture et ecriture : rendent le nombre d'octets, 0 a la fin, -code en cas d'echec.

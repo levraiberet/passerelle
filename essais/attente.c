@@ -36,7 +36,7 @@ int main(void) {
 	HANDLE e = CreateEventA(0, 0, 0, 0);
 	recus = 0;
 	for (int i = 0; i < 4; i++) t[i] = CreateThread(0, 0, un, e, 0, 0);
-	Sleep(100);
+	Sleep(1000); // 100 ms ne suffisaient pas toujours a un Windows charge : deux fils ne dormaient pas encore
 	for (int i = 0; i < 4; i++) SetEvent(e); // quatre signaux colles, quatre fils qui dorment deja
 	WaitForMultipleObjects(4, t, TRUE, INFINITE);
 	printf("quatre signaux colles : %ld recus, reste %lu\n", recus, WaitForSingleObject(e, 0));

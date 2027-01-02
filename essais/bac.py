@@ -10,6 +10,8 @@ os.makedirs(M + "/.ssh"); os.mkdir(W); os.mkdir(A)
 for n in ("perce", "reseau", "web", "lance", "fils2", "salut"):
     if os.path.exists(f"{E}/{n}.exe"): shutil.copy(f"{E}/{n}.exe", A)
 def ecris(p, t="secret"): open(p, "w").write(t)
+try: DEJA = open("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read().strip() == "1" and os.getuid() != 0
+except OSError: DEJA = False  # DEJA : le systeme refuse deja les espaces de noms (Ubuntu recent), rien a simuler
 def sans_espaces():  # le noyau refusera tout nouvel espace de noms a ce processus et a ses enfants
     u, g = os.getuid(), os.getgid(); c = ctypes.CDLL(None, use_errno=True)
     if c.unshare(0x10000000): os._exit(99)
@@ -17,7 +19,7 @@ def sans_espaces():  # le noyau refusera tout nouvel espace de noms a ce process
     ecris("/proc/sys/user/max_user_namespaces", "0")
 def lance(opts, prog, *args, sans=False, cwd=W, **env):
     return subprocess.run([P, *opts, f"{A}/{prog}.exe", *args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
-                          env={**os.environ, "HOME": M, "PASSERELLE_C": T + "/c", **env}, preexec_fn=sans_espaces if sans else None)
+                          env={**os.environ, "HOME": M, "PASSERELLE_C": T + "/c", **env}, preexec_fn=sans_espaces if sans and not DEJA else None)
 def verifie(nom, bon, sortie=b""):
     global ok, ko
     if bon: ok += 1; print("ok  ", nom)
@@ -46,7 +48,7 @@ try:
     abi = ctypes.CDLL(None).syscall(444, None, ctypes.c_size_t(0), 1)
     subprocess.run([P, "--permission", "network=on", A + "/perce.exe"], env={**os.environ, "HOME": M})  # sinon coupe d'office : il n'importe pas Winsock
     print("Landlock", abi, "; noyau", os.uname().release)
-    for sans in (False, True):
+    for sans in (True,) if DEJA else (False, True):
         m = "Landlock : " if sans else "espaces de noms : "
         if sans and abi <= 0: print("pas de Landlock ici : second passage saute"); continue
         for f in ("/secret", "/.ssh/cle"): ecris(M + f)

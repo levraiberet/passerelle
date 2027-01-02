@@ -40,7 +40,7 @@ void *builtin(const char *name) {
 	return NULL;
 }
 bool is_system_dll(const char *n) {
-	static const char *const sys[] = {"kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "comctl32", "comdlg32", "msvcrt", "ucrtbase", "ole32", "oleaut32", "shlwapi", "ws2_32", "wsock32", "version", "winmm", "bcrypt", "crypt32", "imm32", "uxtheme", "dwmapi", "psapi", "userenv", "iphlpapi", "secur32", "powrprof", "setupapi", "winspool", "shcore", "normaliz", "wldap32", "bcryptprimitives", "dbghelp", "rpcrt4", "netapi32", "mpr", "wininet", "winhttp", "mswsock", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d2d1", "dwrite", "wtsapi32", "msimg32", "riched20", "riched32", "msftedit", "shfolder", "dxgi", "opengl32", "ddraw", "dinput8", "xinput1_4", "mscoree", "windowscodecs"};
+	static const char *const sys[] = {"kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "comctl32", "comdlg32", "msvcrt", "ucrtbase", "ole32", "oleaut32", "shlwapi", "ws2_32", "wsock32", "version", "winmm", "bcrypt", "crypt32", "imm32", "uxtheme", "dwmapi", "psapi", "userenv", "iphlpapi", "secur32", "powrprof", "setupapi", "winspool", "shcore", "normaliz", "wldap32", "bcryptprimitives", "dbghelp", "rpcrt4", "netapi32", "mpr", "wininet", "winhttp", "mswsock", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d2d1", "dwrite", "wtsapi32", "msimg32", "riched20", "riched32", "msftedit", "shfolder", "dxgi", "opengl32", "ddraw", "dinput8", "xinput1_4", "xinput1_3", "xinput1_2", "xinput1_1", "xinput9_1_0", "dsound", "xaudio2_7", "xaudio2_8", "xaudio2_9", "xaudio2_9redist", "x3daudio1_7", "mmdevapi", "avrt", "mscoree", "windowscodecs", "combase", "dnsapi", "wintrust", "msi", "cabinet"};
 	if (!strncasecmp(n, "api-ms-", 7) || !strncasecmp(n, "ext-ms-", 7)) return true;
 	size_t l = strcspn(n, ".");
 	for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) if (strlen(sys[i]) == l && !strncasecmp(n, sys[i], l)) return true;
@@ -230,6 +230,7 @@ void *resolve(const char *dll, const char *name, int ordinal) {
 	}
 	void *f = builtin(name);
 	if (f) return f;
+	if (!strncmp(name, "_o_", 3) && (f = builtin(name + 3))) return f; // noms prives de la bibliotheque C universelle (cdecl)
 	if (!sys) { if (pe_analyse && !*first_missing) snprintf(first_missing, sizeof first_missing, "%s", dll); static char last[64]; if (!pe_analyse && strcmp(last, dll)) { snprintf(last, sizeof last, "%s", dll); fprintf(stderr, "passerelle : DLL introuvable : %s\n", dll); } }
 	return stub(dll, name, ordinal);
 }
@@ -237,6 +238,21 @@ void *resolve(const char *dll, const char *name, int ordinal) {
 // --- chargement ----------------------------------------------------------------------
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
 
+// Copie dans une image toute neuve (destination alignee sur une page) : les pages nulles ne sont pas touchees, elles restent
+// au zero commun du noyau ; les autres sont peuplees d'un coup, sans une faute de page chacune.
+static void copier(uint8_t *d, const uint8_t *s, size_t n) {
+	for (size_t o = 0, debut = 0; o < n || debut < o; o += 4096) {
+		size_t l = o < n ? n - o < 4096 ? n - o : 4096 : 0;
+		if (l && (s[o] || memcmp(s + o, s + o + 1, l - 1))) continue;
+		size_t fin = o < n ? o : n;
+		if (fin > debut) {
+			if (fin - debut >= 8192) madvise(d + debut, fin - debut, 23 /* MADV_POPULATE_WRITE */); // noyau ancien : refuse, sans effet
+			memcpy(d + debut, s + debut, fin - debut);
+		}
+		debut = o + 4096;
+		if (o >= n) break;
+	}
+}
 static bool relocate(Module *m, uint64_t delta) {
 	uint32_t p = m->dir[5].va, end = p + m->dir[5].size;
 	if (end < p || !rva(m, p, m->dir[5].size)) return false;
@@ -296,7 +312,7 @@ Module *pe_load(const char *path, bool dll, char *err, size_t errn) {
 	if (fsz < 64 || fsz > 1u << 30) FAIL("ce n'est pas un programme Windows");
 	f = mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
 	if (f == MAP_FAILED) FAIL("lecture impossible");
-	if (r32(f) == 0xe011cfd0) FAIL("les installateurs .msi ne sont pas pris en charge");
+	if (r32(f) == 0xe011cfd0) FAIL("ce fichier est un paquet .msi, pas un programme : il s'installe avec msiexec");
 	if (r16(f) != 0x5a4d) FAIL("ce n'est pas un programme Windows");
 	uint32_t pe = r32(f + 0x3c);
 	if (pe > fsz || fsz - pe < 24 + 112 || r32(f + pe) != 0x4550) FAIL("en-tete de programme invalide");
@@ -334,9 +350,15 @@ Module *pe_load(const char *path, bool dll, char *err, size_t errn) {
 	// Adresse preferee d'abord : aucune relocalisation a faire.
 	void *want = (void *)(uintptr_t)pref;
 	m->base = MAP_FAILED;
-	if (!pe_analyse && pref >= 0x10000 && pref < 0x7f0000000000ull && !(pref & 0xffff) && !getenv("PASSERELLE_RELOC"))
+	uint64_t relogee = 0;
+	int commun = pe_analyse ? -1 : img_pour(fd, m->size, &relogee); // image deja mise en page, partagee (cache_pe.c)
+	if (commun >= 0 && relogee) { // deja relogee pour cette adresse : la prendre, sinon se passer de l'image
+		m->base = mmap((void *)(uintptr_t)relogee, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+		if (m->base != (void *)(uintptr_t)relogee) { if (m->base != MAP_FAILED) munmap(m->base, m->size); m->base = MAP_FAILED; commun = -1; relogee = 0; }
+	}
+	if (m->base == MAP_FAILED && !pe_analyse && pref >= 0x10000 && pref < 0x7f0000000000ull && !(pref & 0xffff) && !getenv("PASSERELLE_RELOC"))
 		m->base = mmap(want, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-	if (m->base != MAP_FAILED && m->base != want) { munmap(m->base, m->size); m->base = MAP_FAILED; }
+	if (!relogee && m->base != MAP_FAILED && m->base != want) { munmap(m->base, m->size); m->base = MAP_FAILED; }
 	if (m->base == MAP_FAILED) {
 		if (flags & 1 && !pe_analyse) FAIL("adresse de chargement occupee et programme non relogeable");
 		m->base = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -353,13 +375,17 @@ Module *pe_load(const char *path, bool dll, char *err, size_t errn) {
 		if (rs > vs) rs = vs;
 		if (ch & 0x80 && !rp) rs = 0;
 		if (rs && (rp > fsz || rs > fsz - rp)) FAIL("programme tronque (section hors du fichier)");
-		if (rs >= 65536 && !(rp & 4095)) { // grande section alignee : le fichier est projete, rien n'est recopie
+		if (commun >= 0 && rs) {
+			if (mmap(m->base + va, (rs + 4095) & ~4095u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, commun, va) != MAP_FAILED) continue;
+			if (relogee) FAIL("projection impossible"); // une copie du fichier ne serait pas relogee
+		}
+		if (rs >= 16384 && !(rp & 4095)) { // section alignee : le fichier est projete, rien n'est recopie
 			if (mmap(m->base + va, rs & ~4095u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, rp) == MAP_FAILED) FAIL("projection impossible");
-			memcpy(m->base + va + (rs & ~4095u), f + rp + (rs & ~4095u), rs & 4095);
-		} else if (rs) memcpy(m->base + va, f + rp, rs);
+			copier(m->base + va + (rs & ~4095u), f + rp + (rs & ~4095u), rs & 4095);
+		} else if (rs) copier(m->base + va, f + rp, rs);
 	}
 	double t1 = ms_now();
-	uint64_t delta = (uint64_t)(uintptr_t)m->base - pref;
+	uint64_t delta = (uint64_t)(uintptr_t)m->base - (relogee ? relogee : pref);
 	if (delta && !pe_analyse) {
 		if (!m->dir[5].va && flags & 1) FAIL("programme non relogeable");
 		if (m->dir[5].va && !relocate(m, delta)) FAIL("relocalisations invalides");

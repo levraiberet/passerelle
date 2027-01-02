@@ -1,5 +1,5 @@
 // oleaut32 : bibliotheques de types (format « MSFT » des fichiers .tlb et des ressources TYPELIB) : la bibliotheque, ses
-// types, leurs noms et leur enregistrement. Le detail des fonctions (FUNCDESC, Invoke) n'est pas lu.
+// types, leurs noms et leur enregistrement. Les fonctions (FUNCDESC, Invoke) sont dans invoke.c.
 #include "com.h"
 
 #define CANTLOAD HR(0x80029c4a)
@@ -21,29 +21,15 @@ WINAPI wchar16 *w_SysAllocStringLen(const wchar16 *s, uint32_t n);
 #define HKCU ((void *)(uintptr_t)(int32_t)0x80000001)
 #define HKCR ((void *)(uintptr_t)(int32_t)0x80000000)
 
-typedef struct { uint8_t guid[16]; uint32_t lcid; int syskind; uint16_t major, minor, flags; } LibAttr;
-typedef struct { void *p; uint16_t vt; } TypeDesc;
-typedef struct {
-	uint8_t guid[16]; uint32_t lcid, reserved; int32_t ctor, dtor; wchar16 *schema; uint32_t size; int kind;
-	uint16_t funcs, vars, impls, vft, align, flags, major, minor; TypeDesc alias; struct { uintptr_t reserved; uint16_t flags; } idl;
-} TypeAttr;
-typedef struct Lib Lib;
-typedef struct { const void *const *v; Lib *lib; const uint8_t *base; TypeAttr a; } Info;
-struct Lib { const void *const *v; _Atomic int refs; uint8_t *d; size_t n; uint32_t ntypes, seg[15], segn[15]; Info *type; LibAttr a; };
+#include "typelib.h"
 static const void *const lib_v[], *const info_v[];
 static const Guid IID_TypeLib = {0x00020402, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}}, IID_TypeInfo = {0x00020401, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
-static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
-enum { S_TYPEINFO, S_IMPINFO, S_IMPFILES, S_REFTAB, S_GUIDHASH, S_GUID, S_NAMEHASH, S_NAME, S_STRING };
-static const uint8_t *in_seg(const Lib *l, int s, uint32_t at, uint32_t need) {
-	return at != ~0u && at < l->segn[s] && need <= l->segn[s] - at ? l->d + l->seg[s] + at : NULL;
-}
 static wchar16 *bstr_of(const uint8_t *s, size_t n) { // texte de la page ANSI
 	wchar16 w[1024];
 	int k = n && n < 1000 ? u8_to_u16((const char *)s, n, w, 1023) : 0;
 	return w_SysAllocStringLen(w, k);
 }
-static wchar16 *name_of(const Lib *l, uint32_t at) {
+wchar16 *tl_name(const Lib *l, uint32_t at) {
 	const uint8_t *p = in_seg(l, S_NAME, at, 12);
 	if (!p || !in_seg(l, S_NAME, at, 12 + p[8])) return NULL;
 	return bstr_of(p + 12, p[8]);
@@ -53,7 +39,7 @@ static wchar16 *string_of(const Lib *l, uint32_t at) {
 	if (!p || !in_seg(l, S_STRING, at, 2 + rd16(p))) return NULL;
 	return bstr_of(p + 2, rd16(p));
 }
-static void guid_at(const Lib *l, uint32_t at, uint8_t *out) {
+void tl_guid(const Lib *l, uint32_t at, uint8_t *out) {
 	const uint8_t *p = in_seg(l, S_GUID, at, 16);
 	if (p) memcpy(out, p, 16); else memset(out, 0, 16);
 }
@@ -70,18 +56,18 @@ static Lib *parse(const uint8_t *data, size_t n) {
 		uint32_t at = rd32(data + dir + i * 16), len = rd32(data + dir + i * 16 + 4);
 		if (at != ~0u && at <= n && len <= n - at) { l->seg[i] = at; l->segn[i] = len; }
 	}
-	guid_at(l, rd32(data + 8), l->a.guid);
+	tl_guid(l, rd32(data + 8), l->a.guid);
 	l->a.lcid = rd32(data + 0x10);
 	l->a.syskind = varflags & 15;
 	l->a.major = rd16(data + 0x18); l->a.minor = rd16(data + 0x1a); l->a.flags = rd32(data + 0x1c);
 	l->type = calloc(ntypes + 1, sizeof *l->type);
 	for (uint32_t i = 0; i < ntypes; i++) {
 		const uint8_t *t = in_seg(l, S_TYPEINFO, rd32(data + offsets + i * 4), 100);
-		if (!t) { free(l->type); free(l->d); free(l); return NULL; }
+		if (!t) { free(l->type); free(l->twin); free(l->d); free(l); return NULL; }
 		Info *x = &l->type[i];
 		x->v = info_v; x->lib = l; x->base = t;
 		TypeAttr *a = &x->a;
-		guid_at(l, rd32(t + 0x2c), a->guid);
+		tl_guid(l, rd32(t + 0x2c), a->guid);
 		a->lcid = l->a.lcid;
 		a->kind = t[0] & 15;
 		a->align = (rd32(t) >> 11) & 31;
@@ -92,8 +78,16 @@ static Lib *parse(const uint8_t *data, size_t n) {
 		a->major = rd16(t + 0x38); a->minor = rd16(t + 0x3a);
 		a->impls = rd16(t + 0x4c); a->vft = rd16(t + 0x4e);
 		if (a->kind == 4) { // dispinterface ; une interface double montre aussi les sept methodes d'IDispatch
-			if (a->flags & 0x40) a->funcs += 7;
 			a->impls = 1;
+			a->vft = 7 * sizeof(void *); // les sept methodes d'IDispatch
+			if (a->flags & 0x40) { // double : la vue par la vtable est un second type
+				if (!l->twin) l->twin = calloc(ntypes, sizeof *l->twin);
+				Info *w = &l->twin[i];
+				*w = *x;
+				w->vtable = true; w->a.kind = 3; w->a.vft = rd16(t + 0x4e);
+				a->funcs += 7;
+				a->flags &= ~0x100; // comme Windows : la vue dispatch est celle d'IDispatch
+			}
 		}
 	}
 	return l;
@@ -107,7 +101,7 @@ static WINAPI long b_query(Lib *l, const void *iid, void **out) {
 	return S_OK;
 }
 static WINAPI uint32_t b_addref(Lib *l) { return ++l->refs; }
-static WINAPI uint32_t b_release(Lib *l) { int r = --l->refs; if (!r) { free(l->type); free(l->d); free(l); } return r; }
+static WINAPI uint32_t b_release(Lib *l) { int r = --l->refs; if (!r) { free(l->type); free(l->twin); free(l->d); free(l); } return r; }
 static WINAPI uint32_t b_count(Lib *l) { return l->ntypes; }
 static WINAPI long b_get(Lib *l, uint32_t i, void **out) {
 	if (i >= l->ntypes) { *out = NULL; return NOTFOUND; }
@@ -124,7 +118,7 @@ static WINAPI long b_ofguid(Lib *l, const void *guid, void **out) {
 static WINAPI long b_attr(Lib *l, LibAttr **out) { *out = &l->a; return S_OK; }
 static WINAPI long b_comp(Lib *l, void **out) { *out = NULL; return E_NOTIMPL; }
 static void document(const Lib *l, uint32_t name, uint32_t doc, wchar16 **n, wchar16 **d, uint32_t *ctx, wchar16 **file) {
-	if (n) *n = name_of(l, name);
+	if (n) *n = tl_name(l, name);
 	if (d) *d = string_of(l, doc);
 	if (ctx) *ctx = 0;
 	if (file) *file = NULL;
@@ -142,6 +136,7 @@ static const void *const lib_v[] = {(void *)b_query, (void *)b_addref, (void *)b
 	(void *)b_doc, (void *)b_isname, (void *)b_findname, (void *)b_releaseattr};
 
 // --- ITypeInfo ---------------------------------------------------------------------------------------------------------------
+static WINAPI void ti_release_attr(Info *i, void *p);
 static WINAPI long i_query(Info *i, const void *iid, void **out) {
 	if (!guid_ole(iid, 0) && !guid_eq(iid, &IID_TypeInfo)) { *out = NULL; return E_NOINTERFACE; }
 	i->lib->refs++;
@@ -152,31 +147,24 @@ static WINAPI uint32_t i_addref(Info *i) { return ++i->lib->refs; }
 static WINAPI uint32_t i_release(Info *i) { return b_release(i->lib); }
 static WINAPI long i_attr(Info *i, TypeAttr **out) { *out = &i->a; return S_OK; }
 static WINAPI long i_none1(Info *i, void **out) { *out = NULL; return E_NOTIMPL; }
-static WINAPI long i_none2(Info *i, uint32_t a, void **out) { *out = NULL; return E_NOTIMPL; }
-static WINAPI long i_names(Info *i, int32_t id, wchar16 **names, uint32_t max, uint32_t *n) { *n = 0; return NOTFOUND; }
-static WINAPI long i_reftype(Info *i, uint32_t k, uint32_t *ref) { return NOTFOUND; }
-static WINAPI long i_implflags(Info *i, uint32_t k, int *flags) { return NOTFOUND; }
-static WINAPI long i_ids(Info *i, wchar16 **names, uint32_t n, int32_t *ids) { return HR(0x80020006); }
-static WINAPI long i_invoke(Info *i, void *obj, int32_t id, uint16_t flags, void *params, void *result, void *excep, uint32_t *err) { return E_NOTIMPL; }
 static WINAPI long i_doc(Info *i, int32_t id, wchar16 **n, wchar16 **d, uint32_t *ctx, wchar16 **file) {
 	if (id != -1) return NOTFOUND;
 	document(i->lib, rd32(i->base + 0x34), rd32(i->base + 0x3c), n, d, ctx, file);
 	return S_OK;
 }
 static WINAPI long i_dll(Info *i, int32_t id, int kind, wchar16 **dll, wchar16 **name, uint16_t *ord) { return E_NOTIMPL; }
-static WINAPI long i_refinfo(Info *i, uint32_t ref, void **out) { *out = NULL; return NOTFOUND; }
 static WINAPI long i_address(Info *i, int32_t id, int kind, void **out) { *out = NULL; return E_NOTIMPL; }
 static WINAPI long i_create(Info *i, void *outer, const void *iid, void **out) { *out = NULL; return E_NOTIMPL; }
 static WINAPI long i_mops(Info *i, int32_t id, wchar16 **out) { *out = NULL; return S_OK; }
 static WINAPI long i_containing(Info *i, void **lib, uint32_t *index) {
 	if (lib) { i->lib->refs++; *lib = i->lib; }
-	if (index) *index = i - i->lib->type;
+	if (index) *index = i - (i->vtable ? i->lib->twin : i->lib->type);
 	return S_OK;
 }
-static WINAPI void i_release_any(Info *i, void *p) {}
-static const void *const info_v[] = {(void *)i_query, (void *)i_addref, (void *)i_release, (void *)i_attr, (void *)i_none1, (void *)i_none2, (void *)i_none2, (void *)i_names, (void *)i_reftype,
-	(void *)i_implflags, (void *)i_ids, (void *)i_invoke, (void *)i_doc, (void *)i_dll, (void *)i_refinfo, (void *)i_address, (void *)i_create, (void *)i_mops, (void *)i_containing,
-	(void *)i_release_any, (void *)i_release_any, (void *)i_release_any};
+static const void *const info_v[] = {(void *)i_query, (void *)i_addref, (void *)i_release, (void *)i_attr, (void *)i_none1, (void *)ti_funcdesc, (void *)ti_vardesc, (void *)ti_names, (void *)ti_reftype,
+	(void *)ti_implflags, (void *)ti_ids, (void *)ti_invoke, (void *)i_doc, (void *)i_dll, (void *)ti_refinfo, (void *)i_address, (void *)i_create, (void *)i_mops, (void *)i_containing,
+	(void *)ti_release_attr, (void *)ti_release_func, (void *)ti_release_var};
+static WINAPI void ti_release_attr(Info *i, void *p) {}
 
 // --- chargement : fichier .tlb, ou ressource TYPELIB d'un programme (« x.dll\2 ») ------------------------------------------
 static long load(const wchar16 *file, Lib **out) {
@@ -233,7 +221,7 @@ static long record(void *root, const char *prefix, Lib *l, const wchar16 *path, 
 	if (!l || l->v != lib_v || !path) return E_INVALID;
 	char key[200], sub[300];
 	lib_key(key, sizeof key, prefix, l->a.guid, l->a.major, l->a.minor);
-	wchar16 *doc = string_of(l, rd32(l->d + 0x24)), *name = name_of(l, rd32(l->d + 0x38));
+	wchar16 *doc = string_of(l, rd32(l->d + 0x24)), *name = tl_name(l, rd32(l->d + 0x38));
 	set_text(root, key, doc && *doc ? doc : name ? name : u"");
 	snprintf(sub, sizeof sub, "%s\\%x\\%s", key, l->a.lcid, PLATFORM);
 	set_text(root, sub, path);

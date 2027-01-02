@@ -1,5 +1,6 @@
 // kernel32 : fils, synchronisation (futex), temps, processus, TLS/FLS, chaines.
 #include "noyau.h"
+#include "apc.h"
 void WINAPI w_ExitProcess(uint32_t code);
 #include <limits.h>
 #include <linux/futex.h>
@@ -384,9 +385,9 @@ static DWORD wait_many(DWORD n, const HANDLE *h, bool all, DWORD ms) {
 	}
 }
 W(DWORD, WaitForSingleObject, HANDLE h, DWORD ms) { return wait_many(1, &h, false, ms); }
-W(DWORD, WaitForSingleObjectEx, HANDLE h, DWORD ms, BOOL a) { (void)a; return wait_many(1, &h, false, ms); }
+W(DWORD, WaitForSingleObjectEx, HANDLE h, DWORD ms, BOOL a) { return a ? apc_wait(1, &h, false, ms) : wait_many(1, &h, false, ms); }
 W(DWORD, WaitForMultipleObjects, DWORD n, const HANDLE *h, BOOL all, DWORD ms) { return wait_many(n, h, all, ms); }
-W(DWORD, WaitForMultipleObjectsEx, DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL a) { (void)a; return wait_many(n, h, all, ms); }
+W(DWORD, WaitForMultipleObjectsEx, DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL a) { return a ? apc_wait(n, h, all, ms) : wait_many(n, h, all, ms); }
 
 // --- objets nommes ------------------------------------------------------------------------
 // Un fichier par nom dans /dev/shm. Chaque programme qui l'a ouvert garde un verrou partage : un fichier que personne
@@ -541,14 +542,13 @@ static bool release_sem(Obj *o, int n, int32_t *prev) {
 }
 W(BOOL, ReleaseSemaphore, HANDLE h, int n, int32_t *prev) { Obj *o = obj_get(h, H_SEM); return o && release_sem(o, n, prev); }
 W(DWORD, SignalObjectAndWait, HANDLE sig, HANDLE w, DWORD ms, BOOL a) {
-	(void)a;
 	Obj *o = obj_get(sig, 0);
 	if (!o) return ~0u;
 	if (o->type == H_EVENT) event_set(sig, 1);
 	else if (o->type == H_SEM) { if (!release_sem(o, 1, NULL)) return ~0u; }
 	else if (o->type == H_MUTEX) { if (!release_mutex(o)) return ~0u; }
 	else { SETERR(6); return ~0u; }
-	return wait_many(1, &w, false, ms);
+	return a ? apc_wait(1, &w, false, ms) : wait_many(1, &w, false, ms);
 }
 
 // --- travaux (jobs) : une liste de processus, tues ensemble si on le demande -------------------
@@ -600,7 +600,7 @@ W(void, Sleep, DWORD ms) {
 	struct timespec t = {ms / 1000, ms % 1000 * 1000000};
 	while (nanosleep(&t, &t) && errno == EINTR) {}
 }
-W(DWORD, SleepEx, DWORD ms, BOOL a) { (void)a; w_Sleep(ms); return 0; }
+W(DWORD, SleepEx, DWORD ms, BOOL a) { if (a) return apc_wait(0, NULL, false, ms); w_Sleep(ms); return 0; }
 W(BOOL, SwitchToThread, void) { sched_yield(); return 1; }
 
 // --- fils ---------------------------------------------------------------------------------
@@ -875,7 +875,12 @@ static const char *first_word(const char *s, char *out, size_t n) {
 	return s;
 }
 static bool is_file(const char *p) { struct stat st; return !stat(p, &st) && S_ISREG(st.st_mode); }
+static bool est_cmd(const char *p, const char *base) { // notre cmd.exe (cmd.c) : aucun fichier de ce nom, ou celui, vide, de System32
+	struct stat st;
+	return (!strcasecmp(base, "cmd") || !strcasecmp(base, "cmd.exe")) && (stat(p, &st) || (S_ISREG(st.st_mode) && !st.st_size));
+}
 // Lance un autre programme Windows par une nouvelle passerelle (memes droits, meme bac a sable). io : descripteurs imposes.
+const char *outil_nom(const char *program);
 static BOOL create_process(const char *app, const char *cmd, const char *dir, const wchar16 *env, DWORD flags, BOOL inherit, const StartupInfo *si, void **pi, const int *io) {
 	char *args[256], *copy = strdup(cmd ? cmd : app), *o = copy;
 	int n = 0;
@@ -926,7 +931,10 @@ static BOOL create_process(const char *app, const char *cmd, const char *dir, co
 		const char *rest = cmd ? first_word(cmd, first, sizeof first) : "";
 		if (asprintf(&tail, "/s /c \"\"%s\" %s\"", w, rest) < 0) tail = NULL;
 		argv[k++] = (char *)"--cmd"; argv[k++] = tail;
-	} else if (!is_file(path) && (!strcasecmp(base, "cmd") || !strcasecmp(base, "cmd.exe"))) { // notre cmd.exe (cmd.c)
+	} else if (!is_file(path) && outil_nom(base)) { // msiexec, expand, sc, schtasks (commandes.c)
+		argv[k++] = (char *)"--outil"; argv[k++] = (char *)outil_nom(base);
+		for (int i = 1; i < n && k < 258; i++) argv[k++] = args[i];
+	} else if (est_cmd(path, base)) {
 		char first[4096];
 		tail = strdup(cmd ? first_word(cmd, first, sizeof first) : "");
 		argv[k++] = (char *)"--cmd"; argv[k++] = tail;

@@ -1,0 +1,43 @@
+ajout 1
+ANY 1
+propriete 20 :99260a86af7d794dde69171e8de41eeac1eca893
+propriete 16 :bab28bead3e07b5a16bf720b33c4619c
+propriete 20 :b05b82b47b4286ae1daba87679f0148eace92b00
+taille 1 20
+trop court 0 234 20
+nom convivial 0 80092004
+nom 4/0 : 14 14 [essai.exemple] [essai.exemple] 14
+nom 4/1 : 14 14 [essai.exemple] [essai.exemple] 14
+nom 1/0 : 17 17 [essai@exemple.fr] [essai@exemple.fr] 17
+nom 6/0 : 14 14 [essai.exemple] [essai.exemple] 14
+nom 3/0 : 10 10 [Essai Org] [Essai Org] 10
+nom 3/0 : 1 1 [] [] 1
+cherche empreinte : 1 00000000, suivant 0
+cherche sujet : 1 00000000, suivant 0
+cherche sujet A : 1 00000000, suivant 0
+cherche emetteur : 1 00000000, suivant 0
+cherche inconnu : 0 80092004
+cherche nom entier : 1 00000000, suivant 0
+cherche numero : 1 00000000, suivant 0
+cherche existant : 1 00000000, suivant 0
+forme 0 : 1 173 1 172 [-----BEGIN CERTIFICATE-----
+TGVzIGJpbmFpcmVzIHZveWFnZW50IGVuIGJhc2U2NCA6IHVuZSBsaWduZSBkZSBw
+bHVzIGRlIHNvaXhhbnRlLXF1YXRyZSBjYXJhY3RlcmVzLg==
+-----END CERTIFICATE-----
+]
+  retour 1 82 egal 1 saut 0 forme 0
+  ANY 82 forme 0
+forme 1 : 1 117 1 116 [TGVzIGJpbmFpcmVzIHZveWFnZW50IGVuIGJhc2U2NCA6IHVuZSBsaWduZSBkZSBw
+bHVzIGRlIHNvaXhhbnRlLXF1YXRyZSBjYXJhY3RlcmVzLg==
+]
+  retour 1 82 egal 1 saut 0 forme 1
+  ANY 82 forme 1
+forme 40000001 : 1 113 1 112 [TGVzIGJpbmFpcmVzIHZveWFnZW50IGVuIGJhc2U2NCA6IHVuZSBsaWduZSBkZSBwbHVzIGRlIHNvaXhhbnRlLXF1YXRyZSBjYXJhY3RlcmVzLg==]
+  retour 1 82 egal 1 saut 0 forme 1
+  ANY 82 forme 1
+forme 4000000c : 1 165 1 164 [4c65732062696e616972657320766f796167656e7420656e20626173653634203a20756e65206c69676e6520646520706c757320646520736f6978616e74652d71756174726520636172616374657265732e]
+  retour 1 82 egal 1 saut 0 forme 12
+  ANY 123 forme 1
+invalide 0 13
+WinVerifyTrust non signe 800b0100
+fermeture 00000000

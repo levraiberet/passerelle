@@ -32,6 +32,8 @@ W(int32_t, CreateDXGIFactory2, unsigned flags, const void *iid, void **out) { vi
 bool dxgi_surface_infos(void *s, int *w, int *h) { return false; }
 bool dxgi_surface_echange(void *s, uint32_t *p, int w, int h, bool lire) { return false; }
 
+int gl_serveur(int sock) { return 126; } // seule la variante dynamique sert de serveur
+
 // --- OpenGL : aucun contexte ; les fonctions GL 1.x existent (analyse, programmes qui n'ont rien verifie) ---
 W(int, ChoosePixelFormat, void *d, const void *p) { return 0; }
 W(int, DescribePixelFormat, void *d, int i, unsigned n, void *p) { return 0; }

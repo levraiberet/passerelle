@@ -325,25 +325,29 @@ W(void, GetStartupInfoW, uint8_t *si) {
 ALIAS(GetStartupInfoA, w_GetStartupInfoW)
 
 // --- memoire -----------------------------------------------------------------------
-typedef struct { uint64_t size, magic; } Head;
+#include "tas.h"
 #define MAGIC 0x7061737365524c31ull
 // Tas des programmes. Jusqu'a 32 Kio, chaque fil sert ses blocs sans verrou ; les surplus passent d'un fil a l'autre par lots.
 // Au-dela, le malloc de la libc. Un bloc rendu a un magic different : une double liberation reste sans effet.
-enum { CLASSES = 85, PETIT = 32768, ZONE = 256 << 10 };
-static inline unsigned classe(size_t n) { // par 16 octets jusqu'a 1 Kio, puis quatre tailles par puissance de deux
-	if (n <= 1024) return n ? (n + 15) >> 4 : 1;
-	unsigned e = 31 - __builtin_clz((uint32_t)n - 1);
-	return 65 + (e - 10) * 4 + (((uint32_t)n - 1) >> (e - 2) & 3);
-}
-static inline size_t place(unsigned k) { return k < 65 ? k * 16 : (size_t)(5 + ((k - 65) & 3)) << (8 + ((k - 65) >> 2)); }
-static inline unsigned lot(unsigned k) { size_t n = 32768 / place(k); return n > 32 ? 32 : n < 2 ? 2 : n; }
-typedef struct Zone { struct Zone *suite; uint8_t *fin; } Zone; // reste d'une zone, garde au debut de ce reste
 static __thread struct { Head *tete[CLASSES]; uint8_t nb[CLASSES]; uint8_t *libre, *fin; } cache;
-static struct { _Alignas(64) _Atomic int pris; Head *lots; } commun[CLASSES + 1]; // la derniere case garde les zones
-static void prendre(_Atomic int *v) { for (int i = 0; atomic_exchange_explicit(v, 1, memory_order_acquire); i++) if (i & 63) __builtin_ia32_pause(); else if (i) sched_yield(); }
-static void lacher(_Atomic int *v) { atomic_store_explicit(v, 0, memory_order_release); }
-#define SUITE(h) (*(Head **)&(h)->size)  // bloc suivant du lot
-#define LOT(h) (*(Head **)&(h)->magic)   // lot suivant, dans le premier bloc d'un lot
+Commun commun[CLASSES + 1];
+// Un reste de zone d'au moins n octets : on n'en prend qu'une tranche, le reste retourne au pot.
+static bool reste(size_t n) {
+	prendre(&commun[CLASSES].pris);
+	Zone **p = (Zone **)&commun[CLASSES].lots, *z;
+	for (int i = 0; (z = *p) && (size_t)(z->fin - (uint8_t *)z) < n && i < 64; i++) p = &z->suite;
+	if (z && (size_t)(z->fin - (uint8_t *)z) >= n) {
+		size_t t = n > ZONE ? n : ZONE;
+		cache.libre = (uint8_t *)z; cache.fin = z->fin;
+		if ((size_t)(z->fin - (uint8_t *)z) >= t + sizeof(Zone)) {
+			Zone *r = (Zone *)((uint8_t *)z + t);
+			r->fin = z->fin; r->suite = z->suite; *p = r;
+			cache.fin = (uint8_t *)r;
+		} else *p = z->suite;
+	} else z = NULL;
+	lacher(&commun[CLASSES].pris);
+	return z != NULL;
+}
 static __attribute__((noinline)) Head *remplir(unsigned k) {
 	if (commun[k].lots) {
 		prendre(&commun[k].pris);
@@ -353,17 +357,10 @@ static __attribute__((noinline)) Head *remplir(unsigned k) {
 		if (h) { cache.tete[k] = SUITE(h); for (Head *x = cache.tete[k]; x; x = SUITE(x)) cache.nb[k]++; return h; }
 	}
 	size_t n = place(k) + 16;
-	if ((size_t)(cache.fin - cache.libre) < n) {
-		prendre(&commun[CLASSES].pris);
-		Zone *z = (Zone *)commun[CLASSES].lots;
-		if (z) commun[CLASSES].lots = (Head *)z->suite;
-		lacher(&commun[CLASSES].pris);
-		if (z && (size_t)(z->fin - (uint8_t *)z) >= n) { cache.libre = (uint8_t *)z; cache.fin = z->fin; }
-		else {
-			uint8_t *m = mmap(NULL, ZONE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-			if (m == MAP_FAILED) return NULL;
-			cache.libre = m; cache.fin = m + ZONE;
-		}
+	if ((size_t)(cache.fin - cache.libre) < n && !reste(n)) {
+		uint8_t *m = mmap(NULL, ZONE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (m == MAP_FAILED) return NULL;
+		cache.libre = m; cache.fin = m + ZONE;
 	}
 	Head *h = (Head *)cache.libre;
 	cache.libre += n;
@@ -390,6 +387,11 @@ static void donner(unsigned k, unsigned n) { // n blocs du fil vers le pot commu
 	LOT(h) = commun[k].lots; commun[k].lots = h;
 	lacher(&commun[k].pris);
 }
+// Trop de blocs revenus au pot commun : les pages libres sont rendues au noyau (tas_rend.c).
+static __attribute__((noinline)) void trop_rendu(void) {
+	for (unsigned k = 1; k < CLASSES; k++) if (cache.nb[k]) donner(k, cache.nb[k]);
+	tas_rend();
+}
 void heap_free(void *p) {
 	Head *h = p ? head(p) : NULL;
 	if (!h) return;
@@ -399,7 +401,10 @@ void heap_free(void *p) {
 	unsigned k = classe(n);
 	h->size = 0; SUITE(h) = cache.tete[k];
 	cache.tete[k] = h;
-	if (++cache.nb[k] >= 2 * lot(k)) donner(k, lot(k));
+	if (++cache.nb[k] >= 2 * lot(k)) {
+		donner(k, lot(k));
+		if (atomic_fetch_add_explicit(&tas_rendus, lot(k) * place(k), memory_order_relaxed) >= atomic_load_explicit(&tas_seuil, memory_order_relaxed)) trop_rendu();
+	}
 }
 void heap_thread_exit(void) {
 	for (unsigned k = 1; k < CLASSES; k++) if (cache.nb[k]) donner(k, cache.nb[k]);
@@ -448,7 +453,7 @@ ALIAS(RtlFreeHeap, w_HeapFree)
 ALIAS(RtlSizeHeap, w_HeapSize)
 W(BOOL, HeapSetInformation, HANDLE h, int c, void *i, size_t n) { (void)h; (void)c; (void)i; (void)n; return 1; }
 W(BOOL, HeapValidate, HANDLE h, DWORD f, void *p) { (void)h; (void)f; (void)p; return 1; }
-W(size_t, HeapCompact, HANDLE h, DWORD f) { (void)h; (void)f; return 1 << 20; }
+W(size_t, HeapCompact, HANDLE h, DWORD f) { (void)h; (void)f; tas_rend(); return 1 << 20; }
 W(BOOL, HeapLock, HANDLE h) { (void)h; return 1; }
 W(BOOL, HeapUnlock, HANDLE h) { (void)h; return 1; }
 W(void *, LocalAlloc, DWORD f, size_t n) { return heap_alloc(n, f & 0x40); }
@@ -720,10 +725,17 @@ W(BOOL, VerifyVersionInfoW, void *a, DWORD b, uint64_t c) { (void)a; (void)b; (v
 W(uint64_t, VerSetConditionMask, uint64_t m, DWORD t, uint8_t c) { (void)t; (void)c; return m | 1; }
 W(BOOL, IsWow64Process, HANDLE h, BOOL *b) { (void)h; *b = sizeof(void *) == 4; return 1; }
 W(BOOL, IsWow64Process2, HANDLE h, uint16_t *p, uint16_t *n) { (void)h; *p = sizeof(void *) == 4 ? 0x14c : 0; if (n) *n = 0x8664; return 1; }
-// La passerelle ne redirige pas les fichiers : SysWOW64 est System32.
-W(BOOL, Wow64DisableWow64FsRedirection, void **old) { if (sizeof(void *) == 8) { SETERR(1); return 0; } if (old) *old = NULL; return 1; }
-W(BOOL, Wow64RevertWow64FsRedirection, void *old) { if (sizeof(void *) == 8) { SETERR(1); return 0; } return 1; }
-W(uint8_t, Wow64EnableWow64FsRedirection, uint8_t on) { return sizeof(void *) == 4; }
+// Redirection des fichiers (texte.c) : les programmes 32 bits seulement ; 64 bits : refus, comme Windows.
+#ifdef __i386__
+extern __thread bool wow_off;
+W(BOOL, Wow64DisableWow64FsRedirection, void **old) { if (!old) { SETERR(87); return 0; } *old = (void *)(uintptr_t)wow_off; wow_off = true; return 1; }
+W(BOOL, Wow64RevertWow64FsRedirection, void *old) { wow_off = old != NULL; return 1; }
+W(uint8_t, Wow64EnableWow64FsRedirection, uint8_t on) { wow_off = !on; return 1; }
+#else
+W(BOOL, Wow64DisableWow64FsRedirection, void **old) { SETERR(1); return 0; }
+W(BOOL, Wow64RevertWow64FsRedirection, void *old) { SETERR(1); return 0; }
+W(uint8_t, Wow64EnableWow64FsRedirection, uint8_t on) { SETERR(1); return 0; }
+#endif
 W(BOOL, GetProductInfo, DWORD a, DWORD b, DWORD c, DWORD d, DWORD *t) { (void)a; (void)b; (void)c; (void)d; *t = 48; return 1; }
 W(BOOL, GlobalMemoryStatusEx, uint64_t *m) {
 	struct sysinfo s;

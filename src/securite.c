@@ -590,37 +590,7 @@ W(long, LsaRemoveAccountRights, void *h, void *sid, int all, void *rights, DWORD
 W(long, LsaEnumerateAccountRights, void *h, void *sid, void **rights, DWORD *n) { (void)h; (void)sid; *rights = NULL; *n = 0; return (long)0xc0000022; }
 W(DWORD, LsaNtStatusToWinError, long s) { return (uint32_t)s == 0xc0000022 ? 5 : s ? 317 : 0; }
 
-// --- services : le gestionnaire existe, sans aucun service ----------------------------------------------
-W(HANDLE, OpenSCManagerW, const wchar16 *m, const wchar16 *db, DWORD access) {
-	(void)m; (void)db;
-	if (access & 2) { SETERR(5); return NULL; } // creer un service : refuse
-	HANDLE h;
-	obj_new(H_TOKEN, &h);
-	return h;
-}
-W(HANDLE, OpenSCManagerA, const char *m, const char *db, DWORD access) { (void)m; (void)db; return w_OpenSCManagerW(NULL, NULL, access); }
-W(HANDLE, OpenServiceW, HANDLE scm, const wchar16 *n, DWORD a) { (void)n; (void)a; if (obj_get(scm, H_TOKEN)) SETERR(1060); return NULL; }
-W(HANDLE, OpenServiceA, HANDLE scm, const char *n, DWORD a) { (void)n; (void)a; if (obj_get(scm, H_TOKEN)) SETERR(1060); return NULL; }
-W(HANDLE, CreateServiceW, HANDLE scm, const wchar16 *n, const wchar16 *d, DWORD a, DWORD b, DWORD c, DWORD e, const wchar16 *p, const wchar16 *g, DWORD *tag, const wchar16 *dep, const wchar16 *u, const wchar16 *pw) { (void)scm; (void)n; (void)d; (void)a; (void)b; (void)c; (void)e; (void)p; (void)g; (void)tag; (void)dep; (void)u; (void)pw; SETERR(5); return NULL; }
-W(HANDLE, CreateServiceA, HANDLE scm, const char *n, const char *d, DWORD a, DWORD b, DWORD c, DWORD e, const char *p, const char *g, DWORD *tag, const char *dep, const char *u, const char *pw) { (void)scm; (void)n; (void)d; (void)a; (void)b; (void)c; (void)e; (void)p; (void)g; (void)tag; (void)dep; (void)u; (void)pw; SETERR(5); return NULL; }
-W(BOOL, CloseServiceHandle, HANDLE h) { return obj_close(h); }
-static BOOL no_service(void) { SETERR(6); return 0; }
-W(BOOL, StartServiceW, HANDLE s, DWORD n, void *a) { (void)s; (void)n; (void)a; return no_service(); }
-W(BOOL, StartServiceA, HANDLE s, DWORD n, void *a) { (void)s; (void)n; (void)a; return no_service(); }
-W(BOOL, ControlService, HANDLE s, DWORD c, void *st) { (void)s; (void)c; (void)st; return no_service(); }
-W(BOOL, DeleteService, HANDLE s) { (void)s; return no_service(); }
-W(BOOL, QueryServiceStatus, HANDLE s, void *st) { (void)s; (void)st; return no_service(); }
-W(BOOL, QueryServiceStatusEx, HANDLE s, int c, void *st, DWORD n, DWORD *need) { (void)s; (void)c; (void)st; (void)n; (void)need; return no_service(); }
-W(BOOL, QueryServiceConfigW, HANDLE s, void *c, DWORD n, DWORD *need) { (void)s; (void)c; (void)n; (void)need; return no_service(); }
-W(BOOL, ChangeServiceConfigW, HANDLE s, DWORD a, DWORD b, DWORD c, void *d, void *e, void *f, void *g, void *h, void *i, void *j) { (void)s; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j; return no_service(); }
-W(BOOL, ChangeServiceConfig2W, HANDLE s, DWORD l, void *i) { (void)s; (void)l; (void)i; return no_service(); }
-W(BOOL, EnumServicesStatusExW, HANDLE s, int lvl, DWORD type, DWORD state, void *b, DWORD n, DWORD *need, DWORD *count, DWORD *resume, const wchar16 *group) { (void)lvl; (void)type; (void)state; (void)b; (void)n; (void)resume; (void)group; if (!obj_get(s, H_TOKEN)) return 0; *need = 0; *count = 0; return 1; }
-W(BOOL, StartServiceCtrlDispatcherW, const void *t) { (void)t; SETERR(1063); return 0; } // lance par l'utilisateur, pas par les services
-W(BOOL, StartServiceCtrlDispatcherA, const void *t) { (void)t; SETERR(1063); return 0; }
-W(HANDLE, RegisterServiceCtrlHandlerW, const wchar16 *n, void *f) { (void)n; (void)f; SETERR(1060); return NULL; }
-W(HANDLE, RegisterServiceCtrlHandlerA, const char *n, void *f) { (void)n; (void)f; SETERR(1060); return NULL; }
-W(HANDLE, RegisterServiceCtrlHandlerExW, const wchar16 *n, void *f, void *c) { (void)n; (void)f; (void)c; SETERR(1060); return NULL; }
-W(BOOL, SetServiceStatus, HANDLE s, void *st) { (void)s; (void)st; return no_service(); }
+// --- services : voir services.c ---------------------------------------------------------------------
 // Traces ETW : personne n'ecoute.
 W(DWORD, EventRegister, const void *id, void *cb, void *ctx, uint64_t *h) { (void)id; (void)cb; (void)ctx; *h = 1; return 0; }
 W(DWORD, EventUnregister, uint64_t h) { (void)h; return 0; }

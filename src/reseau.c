@@ -294,10 +294,10 @@ BOOL net_rw(HANDLE h, int fd, void *b, DWORD n, DWORD *done, void *ov, bool wr) 
 static int transfer(Sock s, const WBuf *b, DWORD n, DWORD *done, int flags, DWORD *outflags, void *a, int *an, int alen, void *ov, void *fn, bool wr) {
 	int fd = fdof(s);
 	if (fd < 0) return -1;
-	if (fn) { SETERR(10045); return -1; } // routines d'achevement (APC) non prises en charge
 	if (ov) {
 		Op *op = aio_op((HANDLE)s, fd, ov, wr ? POLLOUT : POLLIN, wr ? send_step : recv_step);
 		set_bufs(op, b, n);
+		if (fn) { op->apc = fn; op->tid = teb()->tid; op->apc_err = wsa_win; }
 		op->flags = msg_flags(flags) & ~MSG_WAITALL;
 		if (wr && a) { struct sockaddr_storage *x = malloc(sizeof *x); op->addr_room = addr_in(a, alen, x); op->out = x; }
 		if (!wr) { op->out = a; op->outlen = an; op->outflags = outflags; op->done = after_recv; }
@@ -809,5 +809,3 @@ W(DWORD, GetAdaptersAddresses, DWORD family, DWORD flags, void *rsv, void *out, 
 	free(a.mem);
 	return r;
 }
-W(int, DnsQuery_W, const wchar16 *n, uint16_t type, DWORD o, void *x, void **r, void *y) { if (r) *r = NULL; return 50; } // seul getaddrinfo sait resoudre ici
-W(void, DnsRecordListFree, void *r, int t) {}

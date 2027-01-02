@@ -97,9 +97,6 @@ W(BOOL, GetMonitorInfoW, void *m, MonitorInfo *i) { return w_GetMonitorInfoA(m, 
 typedef BOOL (WINAPI *MonProc)(void *, void *, WRect *, LPARAM);
 W(BOOL, EnumDisplayMonitors, void *dc, const WRect *c, MonProc f, LPARAM lp) { WRect r = {0, 0, 1280, 800}; f((void *)0x10001, dc, &r, lp); return 1; }
 W(BOOL, MessageBeep, unsigned t) { return 1; }
-W(BOOL, PlaySoundW, const wchar16 *n, void *m, DWORD f) { return 0; }
-W(BOOL, PlaySoundA, const char *n, void *m, DWORD f) { return 0; }
-W(BOOL, sndPlaySoundA, const char *n, unsigned f) { return 0; }
 W(int, ShowCursor, BOOL show) { static int n; return show ? ++n : --n; }
 W(BOOL, ClipCursor, const WRect *r) { return 1; }
 W(void *, GetThreadDesktop, DWORD t) { return (void *)1; }

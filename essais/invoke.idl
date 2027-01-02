@@ -1,0 +1,27 @@
+[uuid(7b2d0b21-1c4e-4f6a-8a3b-2e9d4c5f6a10), version(1.0)]
+library AppelLib
+{
+	importlib("stdole2.tlb");
+	typedef [uuid(7b2d0b21-1c4e-4f6a-8a3b-2e9d4c5f6a14)] enum Teinte { Rouge, Vert = 5, Bleu, Loin = 100000000, Moins = -3 } Teinte;
+	[object, uuid(7b2d0b21-1c4e-4f6a-8a3b-2e9d4c5f6a11), dual, oleautomation]
+	interface IValeur : IDispatch {
+		[id(1)] HRESULT Somme([in] long a, [in] long b, [out, retval] long *r);
+		[id(2)] HRESULT Colle([in] BSTR a, [in] BSTR b, [out, retval] BSTR *r);
+		[id(3)] HRESULT Moyenne([in] double a, [in] float b, [in] short c, [out, retval] double *r);
+		[id(4)] HRESULT Omis([in, optional] VARIANT a, [in, defaultvalue(7)] long b, [out, retval] BSTR *r);
+		[id(5), propget] HRESULT Nom([out, retval] BSTR *n);
+		[id(5), propput] HRESULT Nom([in] BSTR n);
+		[id(6)] HRESULT Double_([in, out] long *v);
+		[id(7)] HRESULT Rate([in] long code);
+		[id(8)] HRESULT Choisit([in] Teinte t, [out, retval] long *r);
+		[id(9)] HRESULT Beaucoup([in] long a, [in] double b, [in] CURRENCY c, [in] unsigned char d, [in] VARIANT e, [in] VARIANT_BOOL f, [in] float g, [in] long h, [out, retval] BSTR *r);
+		[id(10)] HRESULT Rien();
+		[id(11)] long Brut([in] long a);
+		[id(12), propget] HRESULT Item([in] long i, [out, retval] VARIANT *v);
+		[id(12), propput] HRESULT Item([in] long i, [in] VARIANT v);
+	};
+	[uuid(7b2d0b21-1c4e-4f6a-8a3b-2e9d4c5f6a12)]
+	dispinterface DSignal { properties: methods: [id(1)] void Change([in] long quoi); };
+	[uuid(7b2d0b21-1c4e-4f6a-8a3b-2e9d4c5f6a13)]
+	coclass Valeur { [default] interface IValeur; [default, source] dispinterface DSignal; };
+};

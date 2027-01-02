@@ -47,6 +47,13 @@ typedef struct { const char *name; void *fn; } WinFn;
 #define ALIAS(label, sym) static const WinFn al_##label __attribute__((used, section("winfn"), aligned(8))) = {#label, (void *)&sym};
 #define ALIAS_AS(label, sym) EXPORT(label, sym)
 
+// --- memoire partagee des images (cache_pe.c) --------------------------------
+void img_prepare(const char *exe);
+void img_ouvre(void);
+int img_pour(int src, uint32_t taille, uint64_t *base); // *base : adresse deja relogee, ou 0
+void img_ferme(void);
+void img_rend(void);
+
 // --- chargeur (pe.c) ---------------------------------------------------------
 typedef struct Module Module;
 struct Module {

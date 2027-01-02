@@ -30,7 +30,10 @@ if [ "$(gcc -dumpmachine | cut -c1)" != i ]; then
 fi
 B="-l:libwayland-client.a -l:libffi.a -l:libfreetype.a -l:libpng16.a -l:libz.a -l:libbz2.a -l:libbrotlidec.a -l:libbrotlicommon.a -l:libxkbcommon.a"
 # La 3D (gl*, d3d*) ne sert qu'a la variante dynamique ; la statique n'en garde que les refus (absent3d.c)
-gcc -static -no-pie $L -Wl,--eh-frame-hdr -o passerelle $(ls *.o | grep -vE '^(gl|d3d|linux-dmabuf)') $B -lm -pthread
+# 32 bits : la 3D passe par un serveur 64 bits (gl32_*.c), la statique la contient donc
+HORS='^(gl|d3d|linux-dmabuf)'
+[ "$(gcc -dumpmachine | cut -c1)" != i ] || HORS='^absent3d'
+gcc -static -no-pie $L -Wl,--eh-frame-hdr -o passerelle $(ls *.o | grep -vE "$HORS") $B -lm -pthread
 ./range-index passerelle
 # 64 bits : les memes objets lies en dynamique (seule la libc), pour charger Mesa dans les logiciels du SSD (glbase.c)
 [ "$(gcc -dumpmachine | cut -c1)" = i ] || [ -n "${SANS_GL:-}" ] || gcc -no-pie $L -Wl,--eh-frame-hdr -o passerelle-gl $(ls *.o | grep -v ^absent3d) $B -lm -pthread

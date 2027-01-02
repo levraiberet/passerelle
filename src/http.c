@@ -94,7 +94,10 @@ static H *make(int type, H *parent) {
 	pthread_mutex_unlock(&hl);
 	return h;
 }
+// WinINet a ses propres numeros d'annonce, sans masque, et n'annonce rien pour un contexte nul.
+static void inotify(H *h, DWORD status, void *info, DWORD n) { if (h->wininet && h->cb && h->context) h->cb(h, h->context, status, info, n); }
 static void notify(H *h, DWORD status, void *info, DWORD n) {
+	if (h->wininet) { if (status == 0x800) inotify(h, 70, info, n); return; } // HANDLE_CLOSING
 	if (h->cb && h->cb_mask & status) h->cb(h, h->context, status, info, n);
 }
 static void disconnect(H *h) {
@@ -1008,9 +1011,9 @@ W(BOOL, WinHttpGetProxyForUrl, void *s, const wchar16 *url, void *options, void 
 
 // --- WinINet ----------------------------------------------------------------------------
 static H *inet_open(char *agent, DWORD access, char *proxy_, DWORD flags) {
-	if (flags & 0x10000000) { free(agent); free(proxy_); SETERR(50); return NULL; } // mode asynchrone non pris en charge
 	H *s = make(H_SESSION, NULL);
 	s->wininet = true;
+	s->flags = flags;
 	s->agent = agent;
 	if (access == 3 && proxy_) { wchar16 *w = u16dup(proxy_); set_proxy(s, w); free(w); }
 	free(proxy_);
@@ -1027,6 +1030,7 @@ static H *inet_connect(void *hs, const char *host, uint16_t port, const char *us
 	H *c = make(H_CONNECT, s);
 	c->host = strdup(host); c->port = port; c->context = ctx;
 	c->user = user ? strdup(user) : NULL; c->pass = pass ? strdup(pass) : NULL;
+	inotify(c, 60, &c, sizeof c); // HANDLE_CREATED
 	SETERR(0);
 	return c;
 }
@@ -1055,6 +1059,7 @@ static H *inet_request(void *hc, const char *verb, const char *path, const char 
 	if (asprintf(&r->path, "%s%s", path && *path == '/' ? "" : "/", path ? path : "") < 0) r->path = NULL;
 	if (referrer) { adds(&r->headers, "Referer: "); adds(&r->headers, referrer); adds(&r->headers, "\r\n"); }
 	for (; types && *types; types++) { adds(&r->headers, "Accept: "); adds(&r->headers, *types); adds(&r->headers, "\r\n"); }
+	inotify(r, 60, &r, sizeof r);
 	SETERR(0);
 	return r;
 }
@@ -1094,10 +1099,60 @@ W(BOOL, HttpAddRequestHeadersW, void *r, const wchar16 *h, DWORD n, DWORD mode) 
 	free(t);
 	return ok;
 }
+// Mode asynchrone (INTERNET_FLAG_ASYNC, avec une fonction de rappel et un contexte) : l'appel rend ERROR_IO_PENDING,
+// un fil fait le travail puis annonce INTERNET_STATUS_REQUEST_COMPLETE.
+typedef struct { uintptr_t result; DWORD error; } AsyncResult;
+typedef struct { H *r; int kind; void *buf; DWORD n; uint64_t total; DWORD *got; } IJob;
+enum { I_SEND, I_BEGIN, I_END, I_READ, I_QUERY, I_URL };
+static bool later(const H *r) { return r->flags & 0x10000000 && r->cb; } // contexte nul : en cours, mais sans annonce, comme Windows
+static DWORD WINAPI inet_thread(void *arg) {
+	IJob *j = arg;
+	H *r = j->r;
+	int e = 0;
+	if (j->kind == I_URL) { // Windows annonce le descripteur apres le retour de l'appel
+		usleep(10000);
+		if (!r->closed) inotify(r, 60, &r, sizeof r);
+	}
+	if (j->kind == I_SEND || j->kind == I_BEGIN || j->kind == I_URL) {
+		e = begin(r, j->buf, j->n, j->total);
+		if (!e && j->kind != I_BEGIN) e = response(r);
+	} else if (j->kind == I_END) e = response(r);
+	else if (j->kind == I_READ) {
+		int k = read_body(r, j->buf, j->n, &e);
+		if (k) e = 0;
+		if (j->got) *j->got = k;
+	} else {
+		int k = available(r, &e);
+		if (j->got) *j->got = k;
+	}
+	if (!r->closed) {
+		AsyncResult a = {e ? 0 : j->kind == I_URL ? (uintptr_t)r : 1, e};
+		SETERR(e);
+		inotify(r, 100, &a, sizeof a);
+		if (j->kind == I_URL && e) close_handle(r);
+	}
+	if (j->kind == I_SEND || j->kind == I_BEGIN || j->kind == I_URL) free(j->buf);
+	release(r);
+	free(j);
+	return 0;
+}
+static BOOL inet_later(H *r, int kind, const void *buf, DWORD n, uint64_t total, DWORD *got) {
+	IJob *j = malloc(sizeof *j);
+	*j = (IJob){r, kind, (void *)buf, n, total, got};
+	if (kind == I_SEND || kind == I_BEGIN || kind == I_URL) j->buf = n ? memcpy(malloc(n), buf, n) : NULL; // le programme peut reprendre son tampon
+	r->refs++;
+	BOOL WINAPI w_CloseHandle(HANDLE);
+	HANDLE t = thread_create(0, (void *)inet_thread, j, 0, NULL);
+	if (!t) { release(r); free(j); return fail(8); }
+	w_CloseHandle(t);
+	SETERR(997);
+	return 0;
+}
 static BOOL inet_send(void *hr, const char *headers, const void *body, DWORD n, uint64_t total, bool finish) {
 	H *r = handle(hr, H_REQUEST);
 	if (!r) return 0;
 	if (headers && !add_headers(r, headers, 0xa0000000)) return 0;
+	if (later(r)) return inet_later(r, finish ? I_SEND : I_BEGIN, body, n, total, NULL);
 	int e = begin(r, body, n, total);
 	if (!e && finish) e = response(r);
 	if (e) return fail(e);
@@ -1132,6 +1187,7 @@ W(BOOL, HttpSendRequestExW, void *r, const Buffers *in, void *out, DWORD flags, 
 static BOOL inet_end(void *hr) {
 	H *r = handle(hr, H_REQUEST);
 	if (!r) return 0;
+	if (later(r)) return inet_later(r, I_END, NULL, 0, 0, NULL);
 	int e = response(r);
 	return e ? fail(e) : 1;
 }
@@ -1152,14 +1208,21 @@ static H *inet_url(void *hs, const char *url, const char *headers, DWORD flags, 
 	char *user, *pass, *host, *path;
 	int port;
 	if (!split_url(url, &secure, &user, &pass, &host, &port, &path)) { SETERR(E_SCHEME); return NULL; }
-	H *c = inet_connect(s, host, port, user, pass, 3, ctx);
+	H *c = inet_connect(s, host, port, user, pass, 3, 0); // connexion interne : jamais annoncee
 	H *r = NULL;
 	if (c) {
-		r = inet_request(c, "GET", path, NULL, NULL, flags | (secure ? 0x00800000 : 0), ctx);
+		r = inet_request(c, "GET", path, NULL, NULL, flags | (secure ? 0x00800000 : 0), 0);
+		if (r) r->context = ctx;
 		c->closed = true; // la requete seule est rendue au programme : la connexion part avec elle
 		release(c);
 	}
 	free(user); free(pass); free(host); free(path);
+	if (r && !later(r)) inotify(r, 60, &r, sizeof r);
+	if (r && later(r)) { // le descripteur arrive avec l'annonce
+		if (headers && !add_headers(r, headers, 0xa0000000)) { close_handle(r); return NULL; }
+		inet_later(r, I_URL, NULL, 0, 0, NULL);
+		return NULL;
+	}
 	if (r && !inet_send(r, headers, NULL, 0, 0, true)) {
 		DWORD e = teb()->last_error;
 		close_handle(r);
@@ -1184,6 +1247,7 @@ W(BOOL, InternetReadFile, void *hr, void *b, DWORD n, DWORD *got) {
 	H *r = handle(hr, H_REQUEST);
 	if (!r) return 0;
 	if (got) *got = 0;
+	if (later(r) && r->in.n == r->in_at && !r->eof) return inet_later(r, I_READ, b, n, 0, got); // rien de recu : plus tard
 	int e = 0, k = read_body(r, b, n, &e);
 	if (e && !k) return fail(e);
 	if (got) *got = k;
@@ -1193,6 +1257,7 @@ W(BOOL, InternetReadFile, void *hr, void *b, DWORD n, DWORD *got) {
 W(BOOL, InternetQueryDataAvailable, void *hr, DWORD *n, DWORD flags, uintptr_t ctx) {
 	H *r = handle(hr, H_REQUEST);
 	if (!r) return 0;
+	if (later(r) && r->in.n == r->in_at && !r->eof) return inet_later(r, I_QUERY, NULL, 0, 0, n);
 	int e, k = available(r, &e);
 	if (e) return fail(e);
 	if (n) *n = k;
@@ -1244,5 +1309,12 @@ static BOOL check_connection(const char *url) {
 }
 W(BOOL, InternetCheckConnectionA, const char *url, DWORD flags, DWORD reserved) { return check_connection(url); }
 W(BOOL, InternetCheckConnectionW, const wchar16 *url, DWORD flags, DWORD reserved) { char *u = url ? u8dup(url) : NULL; BOOL ok = check_connection(u); free(u); return ok; }
-W(void *, InternetSetStatusCallbackA, void *h, void *cb) { H *x = handle(h, 0); return x ? NULL : (void *)-1; }
-W(void *, InternetSetStatusCallbackW, void *h, void *cb) { H *x = handle(h, 0); return x ? NULL : (void *)-1; }
+static void *inet_callback(void *h, void *cb) {
+	H *x = handle(h, 0);
+	if (!x) return (void *)-1;
+	void *old = (void *)x->cb;
+	x->cb = (Callback)cb;
+	return old;
+}
+W(void *, InternetSetStatusCallbackA, void *h, void *cb) { return inet_callback(h, cb); }
+W(void *, InternetSetStatusCallbackW, void *h, void *cb) { return inet_callback(h, cb); }

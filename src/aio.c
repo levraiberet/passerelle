@@ -1,5 +1,6 @@
 // Un seul fil attend tous les descripteurs surveilles : aucun reveil periodique, rien ne tourne a vide.
 #include "aio.h"
+#include "apc.h"
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -94,13 +95,17 @@ static void finish(Op *op, bool sync) {
 	if (op->done) op->done(op);
 	if (!v) return;
 	bool skip = sync && o && o->skip_sync; // SetFileCompletionNotificationModes
-	HANDLE ev = v->event, port = o ? o->port : NULL;
+	HANDLE ev = op->apc ? NULL : v->event, port = o && !op->apc ? o->port : NULL;
 	uintptr_t key = o ? o->key : 0;
 	v->high = op->bytes;
 	atomic_thread_fence(memory_order_seq_cst);
 	v->status = op->status;
 	if ((uintptr_t)ev & ~(uintptr_t)1) event_set((HANDLE)((uintptr_t)ev & ~(uintptr_t)1), 1);
 	if (port && !((uintptr_t)ev & 1) && !skip) port_post(port, op->bytes, key, v, op->status);
+	if (op->apc) {
+		int err = op->status ? (int)win_of_nt(op->status) : 0;
+		apc_post(op->tid, op->apc, 4, err && op->apc_err ? op->apc_err(err) : err, op->bytes, (uintptr_t)v, 0);
+	}
 	wake_all();
 }
 static bool earlier(Op *op);
@@ -124,7 +129,7 @@ Op *aio_op(HANDLE h, int fd, void *ov, short dir, int (*step)(Op *)) {
 }
 int aio_start(Op *op, uint32_t *bytes) {
 	Ov *v = op->ov;
-	HANDLE ev = (HANDLE)((uintptr_t)v->event & ~(uintptr_t)1);
+	HANDLE ev = op->apc ? NULL : (HANDLE)((uintptr_t)v->event & ~(uintptr_t)1); // avec une routine, hEvent est au programme
 	if (ev) event_set(ev, 0);
 	v->status = 0x103;
 	v->high = 0;

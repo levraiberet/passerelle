@@ -119,7 +119,7 @@ LANCEUR(CRTAPI, void, x_overflow, M("?_Xoverflow_error@std@@YAXPBD@Z", "?_Xoverf
 LANCEUR(CRTAPI, void, x_runtime, M("?_Xruntime_error@std@@YAXPBD@Z", "?_Xruntime_error@std@@YAXPEBD@Z"), const char *s) { msvcp_throw(X_RUNTIME, s); }
 LANCEUR(CRTAPI, void, x_function, "?_Xbad_function_call@std@@YAXXZ", void) { msvcp_throw(X_FUNCTION, "bad function call"); }
 LANCEUR(CRTAPI, void, x_regex, "?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z", int code) {
-	static const char *const m[] = { // « what() » mot pour mot comme Windows
+	static const char *const m[] = { // Â« what() Â» mot pour mot comme Windows
 		"collate): The expression contains an invalid collating element name.", "ctype): The expression contains an invalid character class name.",
 		"escape): The expression contains an invalid escaped character, or a trailing escape.", "backref): The expression contains an invalid back reference.",
 		"brack): The expression contained mismatched [ and ].", "paren): The expression contains mismatched ( and ).", "brace): The expression contains mismatched { and }.",

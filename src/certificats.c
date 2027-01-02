@@ -288,7 +288,6 @@ W(BOOL, CertGetEnhancedKeyUsage, const Context *c, DWORD f, uint8_t *u, DWORD *n
 	free(tmp);
 	return ok;
 }
-W(DWORD, CertGetNameStringA, void *c, DWORD t, DWORD f, void *p, char *out, DWORD n) { if (out && n) *out = 0; return 1; }
 
 // --- verification -----------------------------------------------------------------------------
 typedef struct { uint32_t error, info; } Trust;
@@ -398,4 +397,261 @@ W(BOOL, CertVerifyCertificateChainPolicy, const char *policy, const Chain *c, co
 	st->error = r;
 	st->chain = r ? 0 : -1; st->element = r ? 0 : -1;
 	return 1;
+}
+
+// --- recherche, proprietes et noms ------------------------------------------------------------
+long WINAPI w_BCryptHash(void *alg, const uint8_t *secret, DWORD sn, const void *in, DWORD n, uint8_t *out, DWORD on);
+static uint32_t cert_hash(int prop, const uint8_t *p, uint32_t n, uint8_t *out) { // 3 : SHA-1, 4 : MD5, 107 : SHA-256
+	uint32_t len = prop == 3 ? 20 : prop == 4 ? 16 : 32;
+	w_BCryptHash((void *)(uintptr_t)(prop == 3 ? 0x31 : prop == 4 ? 0x21 : 0x41), NULL, 0, p, n, out, len);
+	return len;
+}
+W(BOOL, CertGetCertificateContextProperty, const Context *c, DWORD prop, void *out, DWORD *n) {
+	uint8_t h[64];
+	uint32_t len = 0;
+	if (!c || !n) { SETERR(87); return 0; }
+	if (prop == 3 || prop == 4 || prop == 107) len = cert_hash(prop, c->der, c->n, h);
+	else if (prop == 20) { // identifiant de la cle : l'extension, sinon l'empreinte de la cle publique
+		const Ext *x = ext(c->info, "2.5.29.14");
+		if (x && x->value.n >= 2 && x->value.n - 2 <= sizeof h && x->value.p[0] == 4) memcpy(h, x->value.p + 2, len = x->value.n - 2);
+		else len = cert_hash(3, c->info->spki.key.p, c->info->spki.key.n, h);
+	} else { SETERR(NOT_FOUND); return 0; } // nom convivial, cle privee... : aucun
+	if (!out) { *n = len; return 1; }
+	if (*n < len) { *n = len; SETERR(234); return 0; }
+	memcpy(out, h, len);
+	*n = len;
+	return 1;
+}
+// Attributs d'un nom (Name) : appelle f pour chacun, dans l'ordre du certificat.
+typedef struct { char oid[48]; char text[256]; } Attr;
+static int attrs(const Blob *name, Attr *a, int cap) {
+	Der d = {name->p, name->p + name->n}, seq, set, pair, oid, val;
+	int t, k = 0;
+	Cert *tmp = calloc(1, sizeof *tmp);
+	if (der(&d, &t, &seq, NULL) && t == 0x30)
+		while (k < cap && der(&seq, &t, &set, NULL) && t == 0x31)
+			while (k < cap && der(&set, &t, &pair, NULL) && t == 0x30) {
+				if (!der(&pair, &t, &oid, NULL) || t != 6 || !der(&pair, &t, &val, NULL)) break;
+				tmp->noid = 0;
+				snprintf(a[k].oid, sizeof a[k].oid, "%.47s", oid_text(tmp, oid));
+				size_t n = val.end - val.p, o = 0;
+				if (t == 0x1e) { // BMPString
+					for (size_t i = 0; i + 1 < n && o < 250; i += 2) {
+						wchar16 w[2] = {val.p[i] << 8 | val.p[i + 1]};
+						o += u16_to_u8(w, 1, a[k].text + o, 4);
+					}
+				} else { o = n > 255 ? 255 : n; memcpy(a[k].text, val.p, o); }
+				a[k].text[o] = 0;
+				k++;
+			}
+	free(tmp);
+	return k;
+}
+static const char *attr(const Attr *a, int n, const char *oid) { for (int i = 0; i < n; i++) if (!strcmp(a[i].oid, oid)) return a[i].text; return NULL; }
+static bool alt_name(const Info *i, int tag, char *out, size_t cap) { // subjectAltName : 0x81 courriel, 0x82 DNS
+	const Ext *x = ext(i, "2.5.29.17");
+	if (!x) return false;
+	Der d = {x->value.p, x->value.p + x->value.n}, seq, v;
+	int t;
+	if (!der(&d, &t, &seq, NULL) || t != 0x30) return false;
+	while (der(&seq, &t, &v, NULL)) if (t == tag) { snprintf(out, cap, "%.*s", (int)(v.end - v.p), v.p); return true; }
+	return false;
+}
+static void cert_name(const Context *c, DWORD type, DWORD flags, const void *para, char *out, size_t cap) {
+	const Info *i = c->info;
+	Attr a[16];
+	int n = attrs(flags & 1 ? &i->issuer : &i->subject, a, 16);
+	const char *r = NULL;
+	char alt[256];
+	*out = 0;
+	if (type == 4) { // nom a afficher
+		static const char *const ordre[] = {"2.5.4.3", "2.5.4.11", "2.5.4.10", "1.2.840.113549.1.9.1"};
+		for (int k = 0; k < 4 && !r; k++) r = attr(a, n, ordre[k]);
+		if (!r && n) r = a[n - 1].text;
+	} else if (type == 1) r = !(flags & 1) && alt_name(i, 0x81, alt, sizeof alt) ? alt : attr(a, n, "1.2.840.113549.1.9.1");
+	else if (type == 3) r = para ? attr(a, n, para) : NULL;
+	else if (type == 6) r = !(flags & 1) && alt_name(i, 0x82, alt, sizeof alt) ? alt : attr(a, n, "2.5.4.3");
+	if (r) snprintf(out, cap, "%s", r);
+}
+W(DWORD, CertGetNameStringW, const Context *c, DWORD type, DWORD flags, void *para, wchar16 *out, DWORD n) {
+	char s[256] = "";
+	if (c) cert_name(c, type, flags, para, s, sizeof s);
+	int len = u8_to_u16(s, -1, NULL, 0) + 1;
+	if (!out || !n) return len;
+	wchar16 w[260];
+	u8_to_u16(s, -1, w, 260);
+	if ((DWORD)len > n) len = n;
+	memcpy(out, w, len * 2);
+	out[len - 1] = 0;
+	return len;
+}
+W(DWORD, CertGetNameStringA, const Context *c, DWORD type, DWORD flags, void *para, char *out, DWORD n) {
+	char s[256] = "";
+	if (c) cert_name(c, type, flags, para, s, sizeof s);
+	DWORD len = strlen(s) + 1;
+	if (!out || !n) return len;
+	if (len > n) len = n;
+	memcpy(out, s, len);
+	out[len - 1] = 0;
+	return len;
+}
+static bool contains(const Context *c, int issuer, const char *want) { // CERT_FIND_*_STR : dans l'un des attributs, sans la casse
+	Attr a[16];
+	int n = attrs(issuer ? &c->info->issuer : &c->info->subject, a, 16);
+	wchar16 *w = u16dup(want);
+	bool found = false;
+	for (int i = 0; i < n && !found; i++) {
+		wchar16 t[256];
+		u8_to_u16(a[i].text, -1, t, 256);
+		for (int k = 0; t[k] && !found; k++) {
+			int j = 0;
+			while (w[j] && t[k + j] && nls_upper(w[j]) == nls_upper(t[k + j])) j++;
+			found = !w[j];
+		}
+	}
+	free(w);
+	return found;
+}
+static bool same_blob(const Blob *a, const Blob *b) { return a->n == b->n && !memcmp(a->p, b->p, a->n); }
+static bool wanted(const Context *c, DWORD type, const void *para) {
+	uint8_t h[64];
+	switch (type) {
+	case 0: return true;                                                       // CERT_FIND_ANY
+	case 0x80007: case 0x80004: { char *u = u8dup(para); bool r = contains(c, type == 0x80004, u); free(u); return r; }
+	case 0x70007: case 0x70004: return contains(c, type == 0x70004, para);
+	case 0x10000: case 0x40000: { const Blob *b = para; int p = type == 0x10000 ? 3 : 4; return b->n == cert_hash(p, c->der, c->n, h) && !memcmp(h, b->p, b->n); }
+	case 0x20007: return same_blob(&c->info->subject, para);
+	case 0x20004: return same_blob(&c->info->issuer, para);
+	case 0xb0000: { const Info *i = para; return same_blob(&c->info->serial, &i->serial) && same_blob(&c->info->issuer, &i->issuer); } // SUBJECT_CERT
+	case 0xd0000: { const Context *o = para; return c->n == o->n && !memcmp(c->der, o->der, c->n); } // EXISTING
+	}
+	return false;
+}
+W(const void *, CertFindCertificateInStore, void *h, DWORD enc, DWORD flags, DWORD type, const void *para, const void *prev) {
+	const void *c = prev;
+	while ((c = w_CertEnumCertificatesInStore(h, c))) if (wanted(c, type, para)) return c;
+	SETERR(NOT_FOUND);
+	return NULL;
+}
+// Signature d'un programme : Authenticode n'est pas verifie ici. Sans signature, on le dit ; avec, on ne pretend rien.
+W(long, WinVerifyTrust, HANDLE wnd, const void *action, const uint8_t *data) {
+	if (!data) { SETERR(87); return 0x80070057; }
+	size_t p = sizeof(void *);
+	uint32_t choice = *(const uint32_t *)(data + (p == 8 ? 32 : 20)), state = *(const uint32_t *)(data + (p == 8 ? 48 : 28));
+	if (state == 2) return 0; // WTD_STATEACTION_CLOSE
+	long r = 0x800b0001;      // TRUST_E_PROVIDER_UNKNOWN : rien n'est verifie
+	const uint8_t *file = *(const uint8_t *const *)(data + (p == 8 ? 40 : 24));
+	if (choice == 1 && file) {
+		const wchar16 *path = *(const wchar16 *const *)(file + p);
+		char l[4096];
+		uint8_t hdr[1024];
+		if (path) {
+			w2lin(path, l, sizeof l);
+			int fd = open(l, O_RDONLY | O_CLOEXEC);
+			ssize_t n = fd < 0 ? -1 : read(fd, hdr, sizeof hdr);
+			uint32_t pe, sign = 1;
+			if (n > 64 && hdr[0] == 'M' && hdr[1] == 'Z' && (memcpy(&pe, hdr + 60, 4), pe < (uint32_t)n - 200)) {
+				uint16_t magic;
+				memcpy(&magic, hdr + pe + 24, 2);
+				memcpy(&sign, hdr + pe + 24 + (magic == 0x10b ? 96 : 112) + 4 * 8 + 4, 4);
+			}
+			if (fd < 0) r = 0x80092003;        // CRYPT_E_FILE_ERROR
+			else if (!sign) r = 0x800b0100;    // TRUST_E_NOSIGNATURE
+			if (fd >= 0) close(fd);
+		}
+	}
+	SETERR(r);
+	return r;
+}
+
+// --- base64 et hexadecimal --------------------------------------------------------------------
+static DWORD encode(const uint8_t *p, DWORD n, DWORD flags, char *o) { // o NULL : la longueur seulement
+	static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	const char *nl = flags & 0x40000000 ? "" : flags & 0x80000000 ? "\n" : "\r\n";
+	DWORD k = 0, f = flags & 0xfffffff, col = 0;
+#define PUT(c) do { if (o) o[k] = (c); k++; } while (0)
+#define PUTS(s) do { for (const char *q = (s); *q; q++) PUT(*q); } while (0)
+	if (f == 0) { PUTS("-----BEGIN CERTIFICATE-----"); PUTS(nl); }
+	if (f == 0 || f == 1) {
+		for (DWORD i = 0; i < n; i += 3) {
+			uint32_t v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+			PUT(b64[v >> 18]); PUT(b64[v >> 12 & 63]); PUT(i + 1 < n ? b64[v >> 6 & 63] : '='); PUT(i + 2 < n ? b64[v & 63] : '=');
+			if ((col += 4) == 64) { PUTS(nl); col = 0; }
+		}
+		if (col) PUTS(nl);
+	} else { // HEXRAW
+		for (DWORD i = 0; i < n; i++) { PUT("0123456789abcdef"[p[i] >> 4]); PUT("0123456789abcdef"[p[i] & 15]); }
+		PUTS(nl);
+	}
+	if (f == 0) { PUTS("-----END CERTIFICATE-----"); PUTS(nl); }
+	return k;
+}
+static BOOL to_string(const uint8_t *p, DWORD n, DWORD flags, void *out, DWORD *len, bool wide) {
+	DWORD f = flags & 0xfffffff;
+	if (!p || !n || !len || (f != 0 && f != 1 && f != 0xc)) { SETERR(87); return 0; }
+	DWORD need = encode(p, n, flags, NULL);
+	if (!out) { *len = need + 1; return 1; }
+	if (*len <= need) { *len = need + 1; SETERR(234); return 0; }
+	char *s = malloc(need + 1);
+	encode(p, n, flags, s);
+	s[need] = 0;
+	if (wide) for (DWORD i = 0; i <= need; i++) ((wchar16 *)out)[i] = s[i];
+	else memcpy(out, s, need + 1);
+	free(s);
+	*len = need;
+	return 1;
+}
+W(BOOL, CryptBinaryToStringA, const uint8_t *p, DWORD n, DWORD flags, char *out, DWORD *len) { return to_string(p, n, flags, out, len, false); }
+W(BOOL, CryptBinaryToStringW, const uint8_t *p, DWORD n, DWORD flags, wchar16 *out, DWORD *len) { return to_string(p, n, flags, out, len, true); }
+static int digit(char c, int base) {
+	if (base == 16) return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+	return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+static BOOL from_string(const char *s, DWORD flags, uint8_t *out, DWORD *n, DWORD *skip, DWORD *used) {
+	DWORD kind = flags, header = 0;
+	const char *p = s;
+	if (kind == 7 || kind == 6) kind = strstr(s, "-----BEGIN") ? 0 : 1; // ANY, BASE64_ANY
+	if (kind == 0) {
+		const char *b = strstr(s, "-----BEGIN"), *e = b ? strstr(b + 10, "-----") : NULL;
+		if (!e) { SETERR(13); return 0; }
+		header = b - s;
+		p = e + 5;
+	} else if (kind != 1 && kind != 0xc && kind != 4) { SETERR(87); return 0; }
+	int base = kind > 1 ? 16 : 64, bits = base == 16 ? 4 : 6;
+	uint8_t *r = malloc(strlen(p) + 1);
+	uint32_t v = 0, have = 0, k = 0, chars = 0;
+	bool pad = false, bad = false;
+	for (; *p && *p != '-'; p++) {
+		if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') continue;
+		if (base == 64 && *p == '=') { pad = true; chars++; continue; }
+		int d = digit(*p, base);
+		if (d < 0 || pad) { bad = true; break; }
+		v = v << bits | d; have += bits; chars++;
+		if (have >= 8) r[k++] = v >> (have -= 8);
+	}
+	if (bad || (base == 16 && have) || (base == 64 && chars % 4 == 1) || (kind == 0 && strncmp(p, "-----END", 8)) || (base == 64 && *p == '-' && kind != 0)) { free(r); SETERR(13); return 0; } // ERROR_INVALID_DATA
+	BOOL ok = 1;
+	if (out && *n < k) { SETERR(234); ok = 0; }
+	else if (out) memcpy(out, r, k);
+	*n = k;
+	free(r);
+	if (skip) *skip = header;
+	if (used) *used = kind;
+	return ok;
+}
+W(BOOL, CryptStringToBinaryA, const char *s, DWORD len, DWORD flags, uint8_t *out, DWORD *n, DWORD *skip, DWORD *used) {
+	if (!s || !n) { SETERR(87); return 0; }
+	char *c = len ? strndup(s, len) : strdup(s);
+	BOOL r = from_string(c, flags, out, n, skip, used);
+	free(c);
+	return r;
+}
+W(BOOL, CryptStringToBinaryW, const wchar16 *s, DWORD len, DWORD flags, uint8_t *out, DWORD *n, DWORD *skip, DWORD *used) {
+	if (!s || !n) { SETERR(87); return 0; }
+	size_t l = len ? len : wlen(s);
+	char *c = calloc(l + 1, 1);
+	for (size_t i = 0; i < l; i++) c[i] = s[i] < 128 ? s[i] : '?';
+	BOOL r = from_string(c, flags, out, n, skip, used);
+	free(c);
+	return r;
 }

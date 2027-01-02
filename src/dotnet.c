@@ -3,6 +3,7 @@
 // a sable que les autres .exe. Voir COMPATIBILITE.md, partie .NET.
 #include "noyau.h"
 #include "dotnet.h"
+#include "droits.h"
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
@@ -609,6 +610,7 @@ int dn_execute(const DotFichiers *o, const char *exe, bool child, int argc, char
 		dn_lit(o, &d);
 		echoue("%s", d.refus ? d.refus : "il manque « .NET » (programme .NET). Ouvrez le fichier depuis l'explorateur, ou installez-le depuis le Magasin.");
 	}
+	if (!child) bac_coupe(droits_coupes(exe));
 	if (bac_enferme(child, exe, argc - 1, argv + 1, child ? NULL : r)) return 126;
 	return lance_moteur(o, exe, argc, argv, child ? r : "");
 }

@@ -13,11 +13,25 @@ static uint32_t chosen;
 
 bool menu_active(void) { return npop > 0; }
 static void touch(void) { Win *t = win_of(surface); if (t) t->dirty = true; }
-static Menu *new_menu(bool popup) { Menu *m = calloc(1, sizeof *m); m->popup = popup; return m; }
+static Menu **vivants; // les menus existants, pour IsMenu : une poignee quelconque ne doit pas etre lue
+static int nvivants;
+static Menu *new_menu(bool popup) {
+	Menu *m = calloc(1, sizeof *m);
+	m->popup = popup;
+	vivants = realloc(vivants, (nvivants + 1) * sizeof *vivants);
+	vivants[nvivants++] = m;
+	return m;
+}
+W(BOOL, IsMenu, Menu *m) {
+	for (int i = 0; m && i < nvivants; i++) if (vivants[i] == m) return 1;
+	SETERR(1401);
+	return 0;
+}
 void menu_destroy(Menu *m) {
 	if (!m) return;
 	for (int i = 0; i < m->n; i++) { free(m->it[i].text); menu_destroy(m->it[i].sub); }
 	free(m->it);
+	for (int i = 0; i < nvivants; i++) if (vivants[i] == m) { vivants[i] = vivants[--nvivants]; break; }
 	free(m);
 }
 static MenuItem *insert(Menu *m, int at) {

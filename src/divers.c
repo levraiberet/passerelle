@@ -1,5 +1,6 @@
 // Projections de fichiers, ports de completion (Go), listes chainees atomiques, et petites fonctions diverses.
 #include "noyau.h"
+#include "apc.h"
 #include "aio.h"
 #include <math.h>
 #include <sched.h>
@@ -197,7 +198,12 @@ W(BOOL, GetQueuedCompletionStatus, HANDLE h, DWORD *bytes, uintptr_t *key, void 
 W(BOOL, GetQueuedCompletionStatusEx, HANDLE h, Entry4 *out, DWORD max, DWORD *n, DWORD ms, BOOL alertable) {
 	Port *p = port_of(h);
 	if (!p) return 0;
-	*n = port_wait(p, out, max, ms);
+	if (!alertable) *n = port_wait(p, out, max, ms);
+	else for (DWORD left = ms;; left -= left == ~0u ? 0 : left > 10 ? 10 : left) { // le port et les appels, par tranches
+		*n = 0;
+		if (apc_run()) { SETERR(0xc0); return 0; } // WAIT_IO_COMPLETION
+		if ((*n = port_wait(p, out, max, left > 10 ? 10 : left)) || !left) break;
+	}
 	if (!*n) { SETERR(258); return 0; }
 	return 1;
 }
@@ -218,8 +224,6 @@ W(long, NtWriteFile, HANDLE h, HANDLE ev, void *apc, void *ctx, Io *io, void *b,
 
 // --- ce que la passerelle refuse proprement (le programme recoit une erreur normale) -------
 static BOOL no(void) { SETERR(50); return 0; } // ERROR_NOT_SUPPORTED
-W(BOOL, ReadFileEx, HANDLE h, void *b, DWORD n, void *ov, void *fn) { return no(); }
-W(BOOL, WriteFileEx, HANDLE h, void *b, DWORD n, void *ov, void *fn) { return no(); }
 W(BOOL, CancelIo, HANDLE h) { Obj *o = obj_get(h, H_FILE); if (!o) return 0; dir_watch_cancel(o); aio_cancel(h, NULL); return 1; }
 W(BOOL, CancelIoEx, HANDLE h, void *ov) { Obj *o = obj_get(h, H_FILE); if (o && (dir_watch_cancel(o) | (aio_cancel(h, ov) > 0))) return 1; SETERR(1168); return 0; }
 W(BOOL, SetFileCompletionNotificationModes, HANDLE h, uint8_t modes) { Obj *o = obj_get(h, H_FILE); if (!o) return 0; o->skip_sync = modes & 1; return 1; }

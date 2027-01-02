@@ -1,6 +1,7 @@
 // ole32 : appartements, classes (les notres, celles que le programme enregistre, les DLL du registre), allocateur,
 // GUID et flux (IStream en memoire et sur fichier).
 #include "com.h"
+bool son_classe(const Guid *clsid, const void *iid, void **out, long *r);
 #include <sys/random.h>
 #include <time.h>
 
@@ -215,6 +216,7 @@ W(long, CoRevokeClassObject, DWORD cookie) {
 static long builtin_create(const Guid *clsid, const void *iid, void **out) {
 	long r;
 	if (wic_create(clsid, iid, out, &r)) return r;
+	if (son_classe(clsid, iid, out, &r)) return r; // son.c : DirectSound, XAudio2, WASAPI, DirectInput
 	return shellcom_create(clsid, iid, out);
 }
 // Fabrique pour nos propres classes.

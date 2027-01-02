@@ -1,0 +1,90 @@
+GetModuleHandleExA 1 1
+GetTempFileNameA 1 abc .tmp 1
+ExpandEnvironmentStringsA 20 [a valeur %PAS_LA% b]
+trop court 8
+FindFirstFileExA 1 1
+CreateEnvironmentBlock 1 1
+CreateRemoteThread 1 42, GetProcessIdOfThread 1
+VirtualProtectEx 1 4, VirtualFreeEx 1
+GetProcessWorkingSetSize 1 1
+HeapQueryInformation 1 4 2
+GetProcessHeaps 1
+GlobalHandle 1, GlobalFlags 0
+GetThreadGroupAffinity 1 0 1
+memoire basse 1 0, haute 1
+RtlCaptureStackBackTrace 1 1
+GetSystemPowerStatus 1 1
+GetCurrentPackageFullName 15700
+SetLocalTime 0 1314
+CreateActCtxW 1 3
+geo 84 : 3:84 3:FR 4:FRA 4:250
+geo 244 : 4:244 3:US 4:USA 4:840
+geo 242 : 4:242 3:GB 4:GBR 4:826
+geo 94 : 3:94 3:DE 4:DEU 4:276
+geo 217 : 4:217 3:ES 4:ESP 4:724
+geo 118 : 4:118 3:IT 4:ITA 4:380
+ResolveLocaleName fr-FR -> 6 fr-FR
+ResolveLocaleName fr -> 6 fr-FR
+ResolveLocaleName en-US -> 6 en-US
+ResolveLocaleName de -> 6 de-DE
+ResolveLocaleName it-IT -> 6 it-IT
+FindStringOrdinal 400000 : 0 0 -1
+FindStringOrdinal 800000 : 6 6 -1
+FindStringOrdinal 100000 : 0 0 -1
+FindStringOrdinal 200000 : 6 6 -1
+PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 0PathMatchSpecW 1PathMatchSpecW 1PathMatchSpecW 1
+PathCanonicalizeW [C:\a\..\b] 1 [C:\b]
+PathCanonicalizeW [C:\a\.\b] 1 [C:\a\b]
+PathCanonicalizeW [C:\a\b\..] 1 [C:\a]
+PathCanonicalizeW [C:\..] 1 [C:\]
+PathCanonicalizeW [C:\a\..\..\b] 1 [C:\b]
+PathCanonicalizeW [a\..\b] 1 [\b]
+PathCanonicalizeW [..\a] 1 [a]
+PathCanonicalizeW [C:\a\.] 1 [C:\a]
+PathCanonicalizeW [\a\..] 1 [\]
+PathCanonicalizeW [C:\] 1 [C:\]
+PathCanonicalizeW [C:] 1 [C:\]
+PathCanonicalizeW [] 1 [\]
+PathCanonicalizeW [\\srv\part\..\x] 1 [\\srv\x]
+PathCanonicalizeW [C:\a\...] 1 [C:\a\]
+[C:\a\b.txt] ext=[C:\a\b] anti=[C:\a\b.txt] 9 dossier=0 [C:\a] unc=0
+[C:\a\b] ext=[C:\a\b] anti=[C:\a\b] 5 dossier=0 [C:\a] unc=0
+[C:\a.b\c] ext=[C:\a.b\c] anti=[C:\a.b\c] 7 dossier=0 [C:\a.b] unc=0
+[b.tar.gz] ext=[b.tar] anti=[b.tar.gz] 7 dossier=0 [] unc=0
+[C:\a\] ext=[C:\a\] anti=[C:\a] 4 dossier=0 [C:\a] unc=0
+[C:\] ext=[C:\] anti=[C:\] 2 dossier=1 [C:\] unc=0
+[a b.c d] ext=[a b.c d] anti=[a b.c d] 6 dossier=0 [] unc=0
+[\\srv\x] ext=[\\srv\x] anti=[\\srv\x] 6 dossier=1 [\\srv\x] unc=1
+StrCmp 1 1 0 0 1
+StrStr 11 1 8
+StrChr 1 11 12 4
+SHStrDupW 0 1
+SHCreateDirectoryExW 0 183 161
+RoInitialize 0
+create 0 0 1 ref 0 non termine 80000017
+copie 1 abc 3
+concat bonjourabc 10
+compare 1, nulle [] 0
+classe inconnue 80040154 1
+SubtractRect 1 5 0 10 10
+SubtractRect 1 0 0 5 10
+SubtractRect 1 0 0 10 10
+SubtractRect 1 0 3 10 10
+SubtractRect 0 0 0 0 0
+SubtractRect 1 0 0 10 10
+EnumDisplaySettingsW 1 1 1
+EnumDisplayDevicesW 1 \\.\DISPLAY1 1
+CreateDCW 1 1 1
+GetCursorInfo 1
+IsMenu 1 0
+_getpid 1
+_ultow ffffffff
+_itow_s 0 -1234
+wcsncat_s 0 abcd 80 abcdX
+_snwprintf_s 10 [n=7  3.50|] -1 [1234] -1 [123]
+_wcslwr_s 0 abcd
+GetFileVersionInfoSizeA 1
+racine 1 52 00020003
+ProductName 1 14 [Essai de fond]
+absent 0
+fond : 0 faux

@@ -1,0 +1,96 @@
+bibliotheque 00000000
+type Teinte genre 0 fonctions 0 variables 5 heritage 0 vft 0 drapeaux 0
+ Rouge 40000000 genre 2 type 22 = vt 3 [0]
+ Vert 40000001 genre 2 type 22 = vt 3 [5]
+ Bleu 40000002 genre 2 type 22 = vt 3 [6]
+ Loin 40000003 genre 2 type 22 = vt 3 [100000000]
+ Moins 40000004 genre 2 type 22 = vt 3 [-3]
+type IValeur genre 4 fonctions 21 variables 0 heritage 1 vft 7 drapeaux 1040
+ 60000000 genre 4 appel 1 conv 4 place 0 opt 0 drap 1 retour 24 QueryInterface : riid ppvObj (26>29 1) (26>26>24 2)
+ 60000001 genre 4 appel 1 conv 4 place 1 opt 0 drap 1 retour 19 AddRef :
+ 60000002 genre 4 appel 1 conv 4 place 2 opt 0 drap 1 retour 19 Release :
+ 60010000 genre 4 appel 1 conv 4 place 3 opt 0 drap 1 retour 24 GetTypeInfoCount : pctinfo (26>23 2)
+ 60010001 genre 4 appel 1 conv 4 place 4 opt 0 drap 1 retour 24 GetTypeInfo : itinfo lcid pptinfo (23 1) (19 1) (26>26>24 2)
+ 60010002 genre 4 appel 1 conv 4 place 5 opt 0 drap 1 retour 24 GetIDsOfNames : riid rgszNames cNames lcid rgdispid (26>29 1) (26>26>16 1) (23 1) (19 1) (26>3 2)
+ 60010003 genre 4 appel 1 conv 4 place 6 opt 0 drap 1 retour 24 Invoke : dispidMember riid lcid wFlags pdispparams pvarResult pexcepinfo puArgErr (3 1) (26>29 1) (19 1) (18 1) (26>29 1) (26>12 2) (26>29 2) (26>23 2)
+ 00000001 genre 4 appel 1 conv 4 place 7 opt 0 drap 0 retour 3 Somme : a b (3 1) (3 1)
+ 00000002 genre 4 appel 1 conv 4 place 8 opt 0 drap 0 retour 8 Colle : a b (8 1) (8 1)
+ 00000003 genre 4 appel 1 conv 4 place 9 opt 0 drap 0 retour 5 Moyenne : a b c (5 1) (4 1) (2 1)
+ 00000004 genre 4 appel 1 conv 4 place 10 opt 0 drap 0 retour 8 Omis : a b (12 11) (3 31 = vt 3 [7])
+ 00000005 genre 4 appel 2 conv 4 place 11 opt 0 drap 0 retour 8 Nom :
+ 00000005 genre 4 appel 4 conv 4 place 12 opt 0 drap 0 retour 24 Nom : (8 1)
+ 00000006 genre 4 appel 1 conv 4 place 13 opt 0 drap 0 retour 24 Double_ : v (26>3 3)
+ 00000007 genre 4 appel 1 conv 4 place 14 opt 0 drap 0 retour 24 Rate : code (3 1)
+ 00000008 genre 4 appel 1 conv 4 place 15 opt 0 drap 0 retour 3 Choisit : t (29 1)
+ 00000009 genre 4 appel 1 conv 4 place 16 opt 0 drap 0 retour 8 Beaucoup : a b c d e f g h (3 1) (5 1) (6 1) (17 1) (12 1) (11 1) (4 1) (3 1)
+ 0000000a genre 4 appel 1 conv 4 place 17 opt 0 drap 0 retour 24 Rien :
+ 0000000b genre 4 appel 1 conv 4 place 18 opt 0 drap 0 retour 3 Brut : a (3 1)
+ 0000000c genre 4 appel 2 conv 4 place 19 opt 0 drap 0 retour 12 Item : i (3 1)
+ 0000000c genre 4 appel 4 conv 4 place 20 opt 0 drap 0 retour 24 Item : i (3 1) (12 1)
+vue par la vtable 00000000
+type IValeur genre 3 fonctions 14 variables 0 heritage 1 vft 21 drapeaux 1140
+ 00000001 genre 1 appel 1 conv 4 place 7 opt 0 drap 0 retour 25 Somme : a b r (3 1) (3 1) (26>3 a)
+ 00000002 genre 1 appel 1 conv 4 place 8 opt 0 drap 0 retour 25 Colle : a b r (8 1) (8 1) (26>8 a)
+ 00000003 genre 1 appel 1 conv 4 place 9 opt 0 drap 0 retour 25 Moyenne : a b c r (5 1) (4 1) (2 1) (26>5 a)
+ 00000004 genre 1 appel 1 conv 4 place 10 opt 0 drap 0 retour 25 Omis : a b r (12 11) (3 31 = vt 3 [7]) (26>8 a)
+ 00000005 genre 1 appel 2 conv 4 place 11 opt 0 drap 0 retour 25 Nom : n (26>8 a)
+ 00000005 genre 1 appel 4 conv 4 place 12 opt 0 drap 0 retour 25 Nom : n (8 1)
+ 00000006 genre 1 appel 1 conv 4 place 13 opt 0 drap 0 retour 25 Double_ : v (26>3 3)
+ 00000007 genre 1 appel 1 conv 4 place 14 opt 0 drap 0 retour 25 Rate : code (3 1)
+ 00000008 genre 1 appel 1 conv 4 place 15 opt 0 drap 0 retour 25 Choisit : t r (29 1) (26>3 a)
+ 00000009 genre 1 appel 1 conv 4 place 16 opt 0 drap 0 retour 25 Beaucoup : a b c d e f g h r (3 1) (5 1) (6 1) (17 1) (12 1) (11 1) (4 1) (3 1) (26>8 a)
+ 0000000a genre 1 appel 1 conv 4 place 17 opt 0 drap 0 retour 25 Rien :
+ 0000000b genre 1 appel 1 conv 4 place 18 opt 0 drap 0 retour 3 Brut : a (3 1)
+ 0000000c genre 1 appel 2 conv 4 place 19 opt 0 drap 0 retour 25 Item : i v (3 1) (26>12 a)
+ 0000000c genre 1 appel 4 conv 4 place 20 opt 0 drap 0 retour 25 Item : i v (3 1) (12 1)
+type DSignal genre 4 fonctions 1 variables 0 heritage 1 vft 7 drapeaux 1000
+ 00000001 genre 4 appel 1 conv 4 place 0 opt 0 drap 0 retour 24 Change : quoi (3 1)
+type Valeur genre 5 fonctions 0 variables 0 heritage 2 vft 0 drapeaux 2
+ interface 00000000 1 IValeur
+ interface 00000000 3 DSignal
+=== noms
+ids Somme 00000000 1 77 77
+ids somme 00000000 1 1 0
+ids NOM 00000000 5 77 77
+ids Invoke 00000000 1610678275 77 77
+ids Absent 80020006 -1 77 77
+ids Somme 80020006 1 -1 77
+=== Invoke
+somme                  00000000 vt 3 [304]
+somme texte            00000000 vt 3 [1204]
+somme mauvais type     80020005 vt 0 argument 1
+somme un seul          8002000e vt 0
+somme trop             8002000e vt 0
+membre absent          80020003 vt 0
+somme en ecriture      80020003 vt 0
+colle                  00000000 vt 8 [un+2]
+moyenne                00000000 vt 5 [5.83333333333333]
+omis tout              00000000 vt 8 [vt 10 val 80020004 b 7]
+omis un                00000000 vt 8 [vt 3 val 0000000b b 7]
+omis deux              00000000 vt 8 [vt 3 val 0000000b b 12]
+nom lu                 00000000 vt 8 [personne]
+nom ecrit              00000000 vt 0
+nom relu               00000000 vt 8 [Ada]
+reference              00000000 vt 0
+valeur 42
+reference sur copie    00000000 vt 0
+reussite               00000000 vt 0
+echec                  80020009 vt 0 scode 80004005 code 0
+enumeration            00000000 vt 3 [1005]
+beaucoup               00000000 vt 8 [-5 1.25 30000 200 3:42 -1 7.00 123456]
+rien                   00000000 vt 0
+sans HRESULT           00000000 vt 3 [42]
+item ecrit             00000000 vt 0
+item lu                00000000 vt 3 [41]
+=== DispCallFunc
+DispCallFunc somme      00000000 vt 3 [42]
+DispCallFunc melange    00000000 vt 5 [654321]
+DispCallFunc float      00000000 vt 4 [2.5]
+DispCallFunc 64 bits    00000000 vt 20 [15000000000]
+DispCallFunc methode    00000000 vt 3 [42]
+=== Disp*
+DispGetParam 0 00000000 vt 3 [15]
+DispGetParam 2 80020004
+CreateStdDispatch 00000000
+par IDispatch 00000000 1 00000000 vt 3 [304]
+=== fin

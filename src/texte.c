@@ -107,6 +107,30 @@ static void fix_case(char *p) {
 	}
 }
 // C:\ -> dossier de l'utilisateur, Z:\ -> racine Linux. Les chemins "/..." existants restent des chemins Linux.
+#ifdef __i386__
+__thread bool wow_off; // Wow64DisableWow64FsRedirection, fil par fil
+// Redirection WOW64 d'un programme 32 bits : System32 est SysWOW64, et Sysnative est le vrai System32.
+static bool segment(const char **p, const char *nom) { // *p commence par un separateur puis ce nom entier
+	const char *s = *p;
+	size_t n = strlen(nom);
+	if ((*s != '\\' && *s != '/') || strncasecmp(s + 1, nom, n) || (s[1 + n] && s[1 + n] != '\\' && s[1 + n] != '/')) return false;
+	*p = s + 1 + n;
+	return true;
+}
+static const char *wow64(const char *w, char *tmp, size_t n) {
+	const char *p = w;
+	if (!segment(&p, "Windows")) return w;
+	const char *q = p, *to;
+	if (segment(&q, "Sysnative")) to = "System32";
+	else if (!wow_off && segment(&q, "System32")) {
+		const char *r = q; // ces dossiers-la sont communs aux deux
+		if (segment(&r, "catroot") || segment(&r, "catroot2") || segment(&r, "driverstore") || segment(&r, "logfiles") || segment(&r, "spool") || (segment(&r, "drivers") && segment(&r, "etc"))) return w;
+		to = "SysWOW64";
+	} else return w;
+	snprintf(tmp, n, "\\Windows\\%s%s", to, q);
+	return tmp;
+}
+#endif
 void win2lin(const char *w, char *out, size_t n) {
 	if (!strncmp(w, "\\\\?\\", 4) || !strncmp(w, "\\??\\", 4)) w += 4;
 	else if (!strncmp(w, "\\\\.\\", 4) && ((w[4] && w[5] == ':') || !strcasecmp(w + 4, "nul") || !strcasecmp(w + 4, "con"))) w += 4;
@@ -126,6 +150,10 @@ void win2lin(const char *w, char *out, size_t n) {
 		if (access(first, F_OK)) root = c_root;
 	} else if (!strcasecmp(w, "nul")) w = "/dev/null";
 	else if (!strcasecmp(w, "con") || !strcasecmp(w, "conout$") || !strcasecmp(w, "conin$")) w = "/dev/tty";
+#ifdef __i386__
+	char redirige[4096];
+	if (root == c_root) w = wow64(w, redirige, sizeof redirige);
+#endif
 	snprintf(out, n, "%s%s", root, w);
 	for (char *p = out + strlen(root); *p; p++) if (*p == '\\') *p = '/';
 	size_t l = strlen(out);

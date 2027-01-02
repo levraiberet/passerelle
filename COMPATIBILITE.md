@@ -18,7 +18,7 @@ Sortie comparée ligne à ligne à celle d'un vrai Windows, en 64 et 32 bits.
 
 | Programme | Résultat constaté | Manque |
 |---|---|---|
-| Go 1.25, `essais/go` | identique : fichiers, dossiers, `os.Root`, processus, serveur et client HTTP, HTTPS, cartes réseau, fils | recherches DNS MX, TXT et SRV |
+| Go 1.25, `essais/go` | identique : fichiers, dossiers, `os.Root`, processus, serveur et client HTTP, HTTPS, cartes réseau, fils | recherches DNS MX, TXT et SRV : `DnsQuery` existe maintenant (`essais/dns.c`), pas réessayé avec Go |
 | Go, HTTPS vers de vrais sites | accepte et refuse comme Windows : expiré, mauvais nom, autorité inconnue | révocation non consultée, et signalée au programme |
 | C++ de Visual Studio, `/MD` et `/MT` | identique : flux, exceptions, fils, DLL | |
 | ripgrep | 15.0.0, marche | |
@@ -105,11 +105,13 @@ Limites : les appels à `kernel32`/`user32` échouent (message clair) ; un progr
 
 ## 3D (OpenGL, Direct3D 9, 10 et 11)
 
-Programmes 64 bits seulement, logiciels du SSD nécessaires (Mesa). La passerelle détecte `opengl32`, `d3d9`, `d3d10`, `d3d11` ou `dxgi` dans le programme ou ses DLL voisines et passe la main à `/usr/lib/beretos/passerelle-gl` (mêmes sources, liée en dynamique), lancée dans les logiciels. Traduction écrite pour BeretOS vers OpenGL, sans Wine ni DXVK. Sans Mesa (ou en 32 bits), la création du périphérique échoue avec le code d'erreur de Windows : les programmes qui ont un rendu de secours le prennent.
+Programmes 64 et 32 bits, logiciels du SSD nécessaires (Mesa 64 bits seulement). La passerelle détecte `opengl32`, `d3d9`, `d3d10`, `d3d11` ou `dxgi` dans le programme ou ses DLL voisines et passe la main à `/usr/lib/beretos/passerelle-gl` (mêmes sources, liée en dynamique), lancée dans les logiciels. Traduction écrite pour BeretOS vers OpenGL, sans Wine ni DXVK. Sans Mesa, la création du périphérique échoue avec le code d'erreur de Windows : les programmes qui ont un rendu de secours le prennent.
 
 Vérifié sur le serveur de construction avec le rendu logiciel llvmpipe (essais/d3d, images comparées à Windows) : OpenGL et WGL (aussi dans une fenêtre à barre de menus), Direct3D 11 et DXGI, shaders de calcul et de géométrie compris, et Direct3D 10/10.1 (à 2 niveaux près de WARP), Direct3D 9 (pipeline fixe, shaders 2.0 et 3.0, textures cube, blocs d'état, Reset ; moins de 1 % des points s'écartent de plus de 4 niveaux d'une puce Intel). Pas encore essayé sur le mini PC (puce Iris, images partagées dmabuf : `essais/d3d/machine.sh` mesure cadence et mémoire), ni avec de vrais jeux.
 
-Limites : pas de tessellation, de sortie de flux, de tampons à compteur (Append/Consume), d'UAV hors des shaders de calcul, de Direct3D 12, de D3DX ni de d3dcompiler (sauf livrés avec le programme) ; rien en 32 bits.
+Limites : pas de tessellation, de sortie de flux, de tampons à compteur (Append/Consume), d'UAV hors des shaders de calcul, de Direct3D 12, de D3DX ni de d3dcompiler (sauf livrés avec le programme) .
+
+32 bits : le programme garde son processus et écrit ses appels OpenGL dans une mémoire partagée ; un processus compagnon 64 bits (`passerelle-gl --serveur-gl`, lancé au premier contexte) les exécute. Direct3D passe par le même chemin, ses fichiers étant aussi compilés en 32 bits. Vérifié avec llvmpipe : sorties et images identiques au 64 bits (OpenGL, Direct3D 9, 10, 11, calcul compris ; `essais/d3d/essai32.sh`), cadence équivalente en 320x240, un peu moindre en 1920x1080 (image recopiée) ; un appel qui attend une réponse coûte 0,3 à 1,5 µs au lieu de 0,02 à 0,3. Limites : pas de tampon à projection persistante, 239 fonctions OpenGL rares non relayées (`python gl32.py liste`), pas de rappels de débogage. Pas essayé sur une vraie carte graphique, par le lancement depuis les logiciels du SSD, ni avec de vrais jeux.
 
 ## Direct2D et DirectWrite
 
@@ -125,25 +127,55 @@ Direct2D 1.1 : contexte de périphérique (aussi obtenu d'une cible de fenêtre 
 
 ## Réseau et lancement de programmes (essais `reseau.c`, `web.c`, `webinet.c`, `lance.c`, 64 et 32 bits, sorties identiques au vrai Windows)
 
-- Winsock (imports par ordinal, `WSAAsyncSelect`, `WSAEventSelect`, envois et réceptions superposés, ports d'achèvement, `getaddrinfo`, IPv6) et tubes nommés. Manque : les routines d'achèvement de `WSARecv`/`WSASend` (erreur 10045).
-- WinHTTP et WinINet, HTTPS vérifié (chaîne, nom, dates ; autorités de `/etc/ssl/certs/ca-certificates.crt` ; fait par le programme à part `passerelle-tls` avec la libssl du système, lancé à la première connexion HTTPS) : un certificat faux est refusé sauf si le programme demande lui-même de l'ignorer. Manque : la révocation n'est pas consultée ; WinINet asynchrone est refusé ; pas de FTP.
+- Winsock (imports par ordinal, `WSAAsyncSelect`, `WSAEventSelect`, envois et réceptions superposés, ports d'achèvement, `getaddrinfo`, IPv6) et tubes nommés. Les routines d'achèvement de `WSARecv`/`WSASend` arrivent dans les attentes alertables.
+- WinHTTP et WinINet, HTTPS vérifié (chaîne, nom, dates ; autorités de `/etc/ssl/certs/ca-certificates.crt` ; fait par le programme à part `passerelle-tls` avec la libssl du système, lancé à la première connexion HTTPS) : un certificat faux est refusé sauf si le programme demande lui-même de l'ignorer. WinINet asynchrone (`essais/webasync.c`, HTTP sur la machine même) : « en cours » puis les annonces descripteur créé, fermé et requête terminée ; les annonces intermédiaires (résolution, connexion, envoi, réception) ne sont pas envoyées. Manque : la révocation n'est pas consultée (et c'est dit au programme) ; pas de FTP.
+- `DnsQuery` : A, AAAA, NS, CNAME, PTR, MX, TXT, SRV, par le résolveur du système (`essais/dns.c`, lancé par `tous.sh` seulement avec `RESEAU_EXTERNE=1`).
 - `_spawn`, `_exec`, `start`, `cmd /k`, recherche dans le PATH. Écart : après `_exec`, Windows rend 0 au lanceur aussitôt ; ici le lanceur attend et transmet le code du nouveau programme.
+
+## Appels asynchrones, fonctions de fond, certificats (essais `apc.c`, `fond.c`, `certs.c`, 64 et 32 bits, comparés au vrai Windows)
+
+- APC : `QueueUserAPC`, `NtQueueApcThread`, attentes alertables, `ReadFileEx`/`WriteFileEx` sur les fichiers (pas sur les tubes : erreur 50).
+- Fonctions les plus demandées par les programmes d'un PC (`outils/manques.py`, qui ne lit que les tables d'imports) : noyau, `shlwapi`, chaînes WinRT, `version`, écran. Sans matériel derrière, elles répondent comme un Windows qui n'en a pas : aucune imprimante, `RoActivateInstance` « classe non enregistrée », `SendInput` refusé (erreur 5), branchements de périphériques jamais annoncés.
+- Certificats : recherche dans un magasin, noms, base64 ; `WinVerifyTrust` ne vérifie aucune signature et n'en accepte donc aucune. Manque : l'ancienne CryptoAPI (chiffrement, clés), `CryptProtectData`, `CryptQueryObject`.
+- Autres manques fréquents vus par `manques.py` : GDI+, SSPI (`secur32`), `ncrypt`, `dbghelp` (symboles), fonctions `Nt*` de `ntdll`, presse-papiers OLE.
 
 ## COM, dossiers, registre, fils, langues (essais `com.c`, `dossiers.c`, `registre.c`, `pool.c`, `langue.c`, `wow.c`, `stock.c`, 64 et 32 bits, comparés au vrai Windows)
 
 - Sorties identiques, sauf pour les dossiers : ceux que le PC d'essai a redirigés, la casse de `C:\windows` et `PATHEXT`.
-- Un programme 32 bits voit un Windows 64 bits (WOW64) : `IsWow64Process`, `Program Files (x86)`, `SysWOW64`, `WOW6432Node`. Écart : `SysWOW64` est un lien vers `System32`, il n'y a pas de vraie redirection des fichiers.
+- Un programme 32 bits voit un Windows 64 bits (WOW64) : `IsWow64Process`, `Program Files (x86)`, `SysWOW64`, `WOW6432Node`. Ses chemins `System32` mènent à `SysWOW64`, `Sysnative` au vrai `System32`, et `Wow64DisableWow64FsRedirection` coupe la redirection (`essais/redirection.c`). Le registre n'est pas concerné par ce changement.
 - Langues : tri, majuscules, `NormalizeString`, nombres, monnaies, dates et heures en fr-FR, en-US, en-GB, de-DE, es-ES, it-IT et invariante ; une autre langue reçoit l'anglais des États-Unis. Le tri n'est comparé qu'en fr-FR. La page de code ANSI est UTF-8.
 - Fichiers composés (`Stg*`) : écrits ici et relus par Windows, et l'inverse, à l'identique.
 - `IShellFolder` de base : un PIDL est ici un chemin, un programme qui lit ses octets ne s'y retrouvera pas.
-- `LoadTypeLib` : noms et types seulement, ni fonctions ni `Invoke`.
+- Bibliothèques de types (`essais/invoke.c`) : fonctions, paramètres, constantes, `GetIDsOfNames`, `ITypeInfo::Invoke`, `DispCallFunc`, `DispGetParam`, `DispInvoke`, `CreateStdDispatch`. Écarts : les types d'une autre bibliothèque (`stdole2`) ne sont pas suivis ; pas d'enregistrements (`VT_RECORD`) ; une exception rend le code d'erreur sans reprendre le texte d'`IErrorInfo` ; `FindName`, `IsName`, `ITypeComp`, `CreateTypeLib` et `CreateDispTypeInfo` absents.
 - `IFileDialog` : ouvrir, enregistrer et choisir un dossier essayés dans le bureau d'essai (`essais/boites.txt`).
 
 `--imports` sur les programmes présents sur ce serveur : rien ne manque, sauf 21 fonctions (MDI, métafichiers, palettes, `ntdll._allshl`) au programme intérieur d'installation d'Inno Setup, qui s'installe quand même.
 
+## Son et manettes (essais `essais/son.c` et `son.py`, 64 et 32 bits, serveur de construction sans carte son)
+
+Aucun son n'a été écouté : les échantillons sont écrits dans un fichier (`PASSERELLE_SON=chemin`, brut 16 bits stéréo 48 kHz ; `non` : aucune sortie) puis analysés (fréquences, niveaux, trous, craquements). Codes de retour et structures comparés au vrai Windows 11 sans démarrer de lecture.
+
+| Interface | État |
+|---|---|
+| winmm : `waveOut*`, `PlaySound`, `sndPlaySound`, mixer minimal ; `waveIn*` refuse | essayé |
+| WASAPI en lecture (`IAudioClient` 1 à 3, horloge, volumes) | essayé ; pas d'enregistrement ni de mode exclusif réel |
+| DirectSound 8 (boucles, position, notifications, volume, panoramique, fréquence) | essayé ; ni 3D ni effets |
+| XAudio2 2.7, 2.8, 2.9, X3DAudio | 2.9 essayé à la lecture, 2.7 aux codes de retour seulement ; ni effets, ni ADPCM/XMA ; les lots d'opérations s'appliquent tout de suite ; X3DAudio approché |
+| XInput 1.1 à 1.4 et 9.1.0, `joyGetPosEx`, DirectInput 8 | essayés avec une manette simulée, jamais avec une vraie |
+
+Sortie : `alsa-lib` (`default`, comme le bureau) pour `passerelle-gl` ; `passerelle` (statique) passe par `atelier passerelle-gl --son`, donc il faut les logiciels du SSD. Ni fil ni périphérique tant que rien ne joue ; rendu après une demi-seconde de silence. La sortie sur une vraie carte son et le passage par `atelier` n'ont pas été essayés.
+
+## Paquets .msi, cabinets, services (2 janvier 2027, serveur de construction seulement, paquets d'essai maison, 64 et 32 bits)
+
+- `.cab` : sans compression, MSZIP, LZX (fenêtres 15 à 21), cabinets enchaînés ; `expand`, `SetupIterateCabinet`, API FDI (ces deux dernières pas essayées par un programme). Quantum est refusé.
+- `.msi` : `passerelle paquet.msi` ou `msiexec /i /x /a /f /qn`. Essayés : fichiers (CAB internes, externes, non compressés), registre, raccourcis, `.ini`, variables, fonctionnalités et conditions, actions de type propriété, DLL et EXE (immédiates, différées, d'annulation), services, mise à jour, annulation après échec, désinstallation. L'extraction `/a` est identique à celle de Windows sur les paquets d'essai. Aucun paquet d'éditeur n'a été installé ; la base de 333 paquets réels se lit.
+- Pas pris en charge : actions JScript et VBScript (refusées), `.mst` et `.msp`, écriture de bases, assistant graphique du paquet (tables Dialog : seule une barre de progression), TypeLib, assemblies, ODBC. Les variables vont au registre seulement. Une action DLL qui plante arrête `msiexec` sans annulation.
+- `msi.dll` : sessions, vues (SELECT, INSERT, UPDATE, DELETE), produits, installation. Une partie seulement est essayée (`essais/msiapi.c`, `essais/msi/ca.c`).
+- Services : API du gestionnaire, `sc`. Un service vit tant qu'un programme de la session tourne (sauf lancé par `sc start`, qui reste au premier plan) ; rien ne démarre tout seul. Tâches planifiées : `schtasks` les enregistre et les lance sur demande, jamais toutes seules ; pas d'interface COM `ITaskService`.
+
 ## Non pris en charge
 
-ARM, fenêtres .NET moderne (WinForms et WPF de .NET 5 et suivants), WPF, installateurs `.msi`, la 3D en 32 bits, Direct3D 12, pilotes, anti-triche.
+ARM, fenêtres .NET moderne (WinForms et WPF de .NET 5 et suivants), WPF, Direct3D 12, pilotes, anti-triche.
 
 `verdict=executable` de `--analyse` veut dire que toutes les fonctions importées existent, pas que le programme marchera : certaines sont simplifiées. Pour un installateur, l'analyse ne voit que l'installateur, pas le programme qu'il contient.
 
@@ -155,6 +187,30 @@ ARM, fenêtres .NET moderne (WinForms et WPF de .NET 5 et suivants), WPF, instal
 - Messages entre deux programmes : seulement s'ils tournent dans le même bac à sable (un programme et ceux qu'il lance), et seulement `WM_CLOSE`, `WM_COMMAND`, `WM_COPYDATA` et ceux du programme (`WM_USER` et au-delà). La réponse de `SendMessage` revient.
 - Images (WIC) : PNG et BMP en lecture. Ni JPEG, ni GIF, ni écriture. Glisser-déposer vers un autre programme absent (`DoDragDrop` répond « abandonné »). Police de l'interface un peu plus large que Segoe 9 : quelques libellés sont coupés en bout de case.
 - Barre d'outils, liste détaillée, listes d'images, PNG et messages : `essais/outils.c` donne 0 faux chez nous (64 et 32 bits) et sur le vrai Windows 11.
+
+## Mémoire et démarrage (2 janvier 2027)
+
+Private_Dirty (mémoire propre à l'instance, non rechargeable), en Kio, sur une machine virtuelle VMware. Rejouer avec `outils/memoire.py` (sortie au format flame graph, `a;b;c valeur`) et `outils/memoire-bureau.sh` pour les fenêtres ; programmes dans `essais/memoire`.
+
+| Programme | Avant 64 / 32 bits | Après 64 / 32 bits |
+|---|---|---|
+| tas : 200 000 blocs alloués puis tous rendus | 363 664 / 362 832 | 25 464 / 24 680 |
+| programme et 8 DLL, une instance | 2 332 / 2 684 | 1 772 / 2 172 |
+| fenêtre simple, une instance | environ 3 000 / 2 800 | inchangé |
+| sqlite3, une instance | 3 744 / 3 756 | inchangé |
+
+Dix instances lancées en root dans un noyau BeretOS sous QEMU (`essais/memoire/vm.sh`), total de tous les processus de la passerelle :
+
+| Programme | Sans images partagées | Avec, mémoire propre | Plus les images, une fois |
+|---|---|---|---|
+| programme et 8 DLL (MinGW, 64 bits) | 15 540 | 6 060 | 1 220 |
+| programme et 8 DLL (Visual C++, 32 bits, DLL à la même adresse) | 40 680 | 13 160 | 1 752 |
+| sqlite3 (64 bits) | 35 528 | 6 772 | 3 780 |
+
+- **Tas** : après 16 Mo rendus, les blocs libres voisins sont réunis et leurs pages rendues au noyau (aussi sur `HeapCompact`). Il peut donc rester jusqu'à 16 Mo non rendus. Le programme d'essai met 2 à 5 % de temps en plus ; un `HeapAlloc`+`HeapFree` ne change pas (13 ns).
+- **Images partagées** (`cache_pe.c`) : seulement quand la passerelle part en vrai root, et à partir de la deuxième instance d'un programme ; la première garde sa copie et ne paie rien. Images dans `/run/passerelle-images` (root, 0700), effacées avec la dernière instance ; `PASSERELLE_SANS_IMAGES=1` les coupe. Les DLL déplaçables y sont relogées à une adresse tirée au sort, commune aux instances. Les processus créés par le programme lui-même (`CreateProcess`) et les DLL chargées après le démarrage (`LoadLibrary`) n'en profitent pas. **Pas essayé sur le mini PC.**
+- **Chargement** : les pages nulles des sections ne sont plus recopiées, les autres sont peuplées d'un coup. Programme à 8 DLL : 21,8 → 20,0 ms ; sqlite3 : 31,1 → 29,5 ms ; « salut » inchangé (13,6 ms, surtout le bac à sable).
+- **Réduire une fenêtre ne libère rien** : la passerelle ne sait pas encore qu'une fenêtre est réduite (`IsIconic` répond toujours faux). Une fenêtre garde sa toile (environ 1,9 Mo pour 800 × 600).
 
 ## Analyse (`--analyse`, `--imports`)
 

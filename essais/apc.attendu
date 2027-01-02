@@ -1,0 +1,31 @@
+QueueUserAPC 1
+SleepEx non alertable : 0, appels
+SleepEx alertable : 192, appels 1 2
+SleepEx sans appel : 0, appels
+appel qui en ajoute un : 192, appels 5 6
+attente sans appel : 258, appels
+objet non signale : 192, appels 7
+objet signale, rien a faire : 0, appels
+plusieurs objets, un appel : 192, appels 8
+le deuxieme signale : 1, appels
+tous, un appel : 192, appels 9
+tous, delai : 258, appels
+SignalObjectAndWait : 192, appels 10
+MsgWaitForMultipleObjectsEx : 192, appels 11
+GetQueuedCompletionStatusEx 0 192
+  ses appels : 0, appels 12
+avant l'attente alertable : 0 appel
+fil : appels poses avant : 192, appels 20 21
+fil : appel pendant l'attente : 192, appels 22
+NtDelayExecution : 192, appels 23
+WriteFileEx 1, routine pas encore lancee 1
+  attente 192 : erreur 0, 16 octets, bon OVERLAPPED 1, hEvent intact 1
+ReadFileEx 1, attente 192 : erreur 0, 8 octets [le monde]
+au-dela de la fin 1 0, attente 192, routine 1 erreur 38
+WSARecv en attente : -1 997, attente 0, routine 0
+  donnees arrivees : 192, erreur 0, 3 octets [abc], hEvent 1
+WSAGetOverlappedResult 1 3
+WSARecv immediat : 0 0, attente 192, routine 1 erreur 0 octets 4 ov 1
+WSASend : 0 0, attente 192, routine 1 erreur 0 octets 5 ov 1
+pair ferme : 0 0, attente 192, routine 1 erreur 0 octets 0 ov 1
+socket fermee pendant l'attente : -1 997, attente 192, routine 1 erreur 995

@@ -40,6 +40,18 @@ extern void *gl_fp[GL_NFN];
 
 typedef void *EGLContext, *EGLSurface;
 typedef struct { uint8_t alpha, depth, stencil, samples; bool dbl; } PixFmt;
+struct wl_buffer;
+typedef struct { struct wl_buffer *b; uint32_t *px; size_t len; void *bo, *image; GLuint rb, fbo; EGLContext ctx; bool busy; } Tampon;
+// Image lue pour le processeur : FBO a la taille de la fenetre et de reduction du multi-echantillon (32 bits : un numero).
+typedef struct { Tampon scene, resolu; int sw, sh, sc_w, sc_h; uint32_t id; } Lecture;
+#ifdef __i386__
+void gl32_lit(uint32_t vue, GLuint fbo, GLenum tampon, int sw, int sh, int w, int h, bool flip, void *px); // gl32_client.c
+void gl32_lit_fin(uint32_t vue);
+#else
+void lecture_ecran(Lecture *l, GLuint fbo, GLenum tampon, int sw, int sh, int w, int h, bool flip, void *px);
+void lecture_fin(Lecture *l);
+bool gl_sym_present(int i);
+#endif
 bool gl_charge(void); // EGL et les fonctions GL ; faux si Mesa est absent
 void *gl_sym(const char *name);
 EGLContext gl_contexte(const PixFmt *f, int major, int minor, int profil, int drapeaux, EGLContext partage); // major 0 : compatible, le plus haut

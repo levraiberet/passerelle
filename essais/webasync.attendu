@@ -1,0 +1,42 @@
+session 1
+rappel precedent 0
+=== reponse immediate
+  [10 descripteur cree]
+  [11 descripteur cree]
+connexion 1 requete 1
+envoi 0 997
+fin 0
+code 200, disponibles oui (0)
+lu 7 [bonjour] (0)
+  [11 descripteur ferme]
+  [10 descripteur ferme]
+=== corps en retard
+  [20 descripteur cree]
+  [21 descripteur cree]
+connexion 1 requete 1
+envoi 0 997
+fin 0
+code 200, disponibles oui (0)
+lu 7 [bonjour] (0)
+  [21 descripteur ferme]
+  [20 descripteur ferme]
+=== personne n'ecoute
+  [30 descripteur cree]
+  [31 descripteur cree]
+connexion 1 requete 1
+envoi 0 997
+fin 12029
+  [31 descripteur ferme]
+  [30 descripteur ferme]
+=== InternetOpenUrl
+rendu 0 997
+  [40 descripteur cree]
+fin 1
+code 200, disponibles oui (0)
+lu 7 [bonjour] (0)
+  [40 descripteur ferme]
+=== contexte nul : en cours, jamais annonce
+connexion 1 requete 1
+envoi 0 997
+fin 12002
+=== fin

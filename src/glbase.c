@@ -10,6 +10,7 @@
 #include <wayland-client.h>
 #include "linux-dmabuf-client.h"
 
+#ifndef __i386__ // EGL et Mesa ; en 32 bits ces fonctions sont dans gl32_client.c
 void *gl_fp[GL_NFN];
 static void *egl_lib, *egl_dpy;
 typedef void *(*GetProc)(const char *);
@@ -98,17 +99,18 @@ bool gl_courant(EGLSurface s, EGLContext c) {
 	return eMakeCurrent(egl_dpy, s, s, c);
 }
 EGLContext gl_contexte_courant(void) { return egl_dpy ? eGetCurrentContext() : NULL; }
+bool gl_sym_present(int i) { return gl_fp[i] != (void *)nothing; }
+#endif
 
 // --- presentation -------------------------------------------------------------------------------
 struct wl_surface *ecran_wl(Surface *s, struct wl_display **d); // ecran.c
-typedef struct { struct wl_buffer *b; uint32_t *px; size_t len; void *bo, *image; GLuint rb, fbo; EGLContext ctx; bool busy; } Tampon;
 typedef struct Vue {
 	HWND h;
 	Surface *parent;
 	struct wl_surface *s;
 	struct wl_subsurface *sub;
-	Tampon t[3], scene, resolu; // scene : image a la taille de la fenetre (sortie par le processeur) ; resolu : multi-echantillon
-	int sw, sh, sc_w, sc_h;
+	Tampon t[3];
+	Lecture l; // sortie par le processeur
 	int w, h_, x, y;
 	uint64_t due;
 	bool montree;
@@ -145,6 +147,7 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *i,
 }
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = {global, global_remove};
+#ifndef __i386__
 static void gbm_ouvre(void) {
 	const char *e = getenv("PASSERELLE_DMABUF");
 	if ((e && !strcmp(e, "non")) || !lineaire || !imageRenderbuffer || !eCreateImage) return;
@@ -158,6 +161,7 @@ static void gbm_ouvre(void) {
 	*(void **)&gbm_destroy = dlsym(l, "gbm_bo_destroy");
 	if (dev && gbm_create && gbm_fd && gbm_stride && gbm_destroy) gbm = dev(fd);
 }
+#endif
 static bool wayland(struct wl_display *d) { // nos propres objets, sur notre file : utilisables depuis le fil qui dessine
 	static int tried;
 	if (tried) return tried > 0;
@@ -172,26 +176,33 @@ static bool wayland(struct wl_display *d) { // nos propres objets, sur notre fil
 	wl_display_roundtrip_queue(d, file);
 	wl_display_roundtrip_queue(d, file); // formats de dmabuf
 	if (!comp || !subcomp || !shm) return false;
+#ifndef __i386__
 	gbm_ouvre();
+#endif
 	tried = 1;
 	return true;
 }
+#ifdef __i386__
+static void lecture_fin(Lecture *l);
+#endif
 static void libere(Tampon *t) {
 	if (t->b) wl_buffer_destroy(t->b);
 	if (t->px) munmap(t->px, t->len);
+#ifndef __i386__
 	if (t->ctx && t->ctx == gl_contexte_courant()) { G(glDeleteFramebuffers)(1, &t->fbo); G(glDeleteRenderbuffers)(1, &t->rb); }
 	if (t->image) eDestroyImage(egl_dpy, t->image);
 	if (t->bo) gbm_destroy(t->bo);
+#endif
 	memset(t, 0, sizeof *t);
 }
 static void detruit(Vue *v) {
 	for (int i = 0; i < 3; i++) libere(&v->t[i]);
-	libere(&v->scene); libere(&v->resolu);
-	v->sw = v->sc_w = 0;
+	lecture_fin(&v->l);
 	if (v->sub) wl_subsurface_destroy(v->sub);
 	if (v->s) wl_surface_destroy(v->s);
 	v->sub = NULL; v->s = NULL; v->parent = NULL; v->montree = false; v->x = v->y = -1;
 }
+#ifndef __i386__
 // Renderbuffer et FBO d'une image de sortie, dans le contexte courant (les FBO ne se partagent pas).
 static bool cible(Tampon *t, int w, int h) {
 	if (t->ctx == gl_contexte_courant() && t->fbo) return true;
@@ -222,6 +233,7 @@ static bool tampon_gpu(Tampon *t, int w, int h) {
 	close(fd);
 	return t->b != NULL;
 }
+#endif
 static bool tampon_shm(Tampon *t, int w, int h) {
 	size_t len = (size_t)w * h * 4;
 	int fd = memfd_create("image3d", MFD_CLOEXEC);
@@ -235,6 +247,7 @@ static bool tampon_shm(Tampon *t, int w, int h) {
 	t->px = px; t->len = len;
 	return true;
 }
+#ifndef __i386__
 // Etat du programme que la copie derange, a remettre ensuite.
 typedef struct { GLint lire, ecrire, rb, pack, align, ligne, sl, sp, tampon; GLboolean ciseau, srgb; } Etat;
 static void sauve(Etat *e) {
@@ -268,6 +281,7 @@ static void remet(const Etat *e) {
 	if (e->ciseau) G(glEnable)(GL_SCISSOR_TEST);
 	if (e->srgb) G(glEnable)(GL_FRAMEBUFFER_SRGB);
 }
+#endif
 static uint64_t ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000ull + t.tv_nsec / 1000; }
 static void cadence(Vue *v, int intervalle) { // comme la synchronisation verticale : pas plus d'une image par rafraichissement
 	if (intervalle <= 0) return;
@@ -275,12 +289,13 @@ static void cadence(Vue *v, int intervalle) { // comme la synchronisation vertic
 	if (v->due > n && v->due - n < 100000) { struct timespec t = {0, (v->due - n) * 1000}; nanosleep(&t, NULL); n = v->due; }
 	v->due = n + 16667u * (intervalle > 4 ? 4 : intervalle);
 }
+#ifndef __i386__
 static void taille_rb(const Tampon *t, int w, int h) {
 	G(glBindRenderbuffer)(GL_RENDERBUFFER, t->rb);
 	G(glRenderbufferStorage)(GL_RENDERBUFFER, GL_RGBA8, w, h);
 }
 // Copie (avec retournement et mise a la taille) vers le FBO dst, laisse celui-ci en lecture.
-static void copie(Vue *v, GLuint fbo, GLenum tampon, int sw, int sh, GLuint dst, int w, int h, bool flip) {
+static void copie(Lecture *v, GLuint fbo, GLenum tampon, int sw, int sh, GLuint dst, int w, int h, bool flip) {
 	GLint avant = 0, samples = 0;
 	G(glBindFramebuffer)(GL_FRAMEBUFFER, fbo);
 	G(glGetIntegerv)(GL_SAMPLE_BUFFERS, &samples);
@@ -303,11 +318,36 @@ static void copie(Vue *v, GLuint fbo, GLenum tampon, int sw, int sh, GLuint dst,
 	G(glBindFramebuffer)(GL_READ_FRAMEBUFFER, dst);
 	G(glReadBuffer)(GL_COLOR_ATTACHMENT0);
 }
-static bool scene(Vue *v, int w, int h) {
+static bool scene(Lecture *v, int w, int h) {
 	if (!cible(&v->scene, w, h)) return false;
 	if (v->sc_w != w || v->sc_h != h) { taille_rb(&v->scene, w, h); v->sc_w = w; v->sc_h = h; }
 	return true;
 }
+// Lit fbo/tampon (sw x sh) a la taille w x h, dans px (BGRA, haut en premier si flip).
+void lecture_ecran(Lecture *l, GLuint fbo, GLenum tampon, int sw, int sh, int w, int h, bool flip, void *px) {
+	Etat e;
+	sauve(&e);
+	if (scene(l, w, h)) {
+		copie(l, fbo, tampon, sw, sh, l->scene.fbo, w, h, flip);
+		G(glReadPixels)(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, px);
+	}
+	remet(&e);
+}
+void lecture_fin(Lecture *l) {
+	libere(&l->scene); libere(&l->resolu);
+	l->sw = l->sc_w = 0;
+}
+#else
+typedef int Etat;
+static void sauve(Etat *e) {}
+static void remet(const Etat *e) {}
+static _Atomic uint32_t lectures;
+static void lecture_ecran(Lecture *l, GLuint fbo, GLenum tampon, int sw, int sh, int w, int h, bool flip, void *px) {
+	if (!l->id) l->id = atomic_fetch_add(&lectures, 1) + 1;
+	gl32_lit(l->id, fbo, tampon, sw, sh, w, h, flip, px);
+}
+static void lecture_fin(Lecture *l) { if (l->id) gl32_lit_fin(l->id); l->id = 0; }
+#endif
 void vue_presente(HWND hwnd, GLuint fbo, GLenum tampon, int sw, int sh, bool flip, int intervalle) {
 	Win *w = win_of(hwnd);
 	if (!w) return;
@@ -354,18 +394,20 @@ void vue_presente(HWND hwnd, GLuint fbo, GLenum tampon, int sw, int sh, bool fli
 		if (i < 3) {
 			Tampon *b = &v->t[i];
 			if (!b->b) {
+#ifndef __i386__
 				if (gbm && !tampon_gpu(b, cw, ch)) { libere(b); gbm = NULL; }
+#endif
 				if (!b->b && !tampon_shm(b, cw, ch)) goto fin;
 				wl_buffer_add_listener(b->b, &buf_l, b);
 				static bool dit;
 				if (!dit && getenv("PASSERELLE_DEBUG")) { dit = true; fprintf(stderr, "image vers le bureau : %s, rendu %s\n", b->bo ? "partagee avec la puce (dmabuf)" : "recopiee (memoire partagee)", (const char *)G(glGetString)(GL_RENDERER)); }
 			}
+#ifndef __i386__
 			if (b->bo) { // la puce ecrit directement l'image lue par le bureau
-				if (cible(b, cw, ch)) { copie(v, fbo, tampon, sw, sh, b->fbo, cw, ch, flip); G(glFinish)(); }
-			} else if (scene(v, cw, ch)) {
-				copie(v, fbo, tampon, sw, sh, v->scene.fbo, cw, ch, flip);
-				G(glReadPixels)(0, 0, cw, ch, GL_BGRA, GL_UNSIGNED_BYTE, b->px);
-			}
+				if (cible(b, cw, ch)) { copie(&v->l, fbo, tampon, sw, sh, b->fbo, cw, ch, flip); G(glFinish)(); }
+			} else
+#endif
+				lecture_ecran(&v->l, fbo, tampon, sw, sh, cw, ch, flip, b->px);
 			wl_surface_attach(v->s, b->b, 0, 0);
 			wl_surface_damage_buffer(v->s, 0, 0, cw, ch);
 			wl_surface_commit(v->s);
@@ -378,9 +420,8 @@ void vue_presente(HWND hwnd, GLuint fbo, GLenum tampon, int sw, int sh, bool fli
 		static uint32_t *px;
 		static size_t cap;
 		if ((size_t)cw * ch > cap) { cap = (size_t)cw * ch; px = realloc(px, cap * 4); }
-		if (px && scene(v, cw, ch)) {
-			copie(v, fbo, tampon, sw, sh, v->scene.fbo, cw, ch, flip);
-			G(glReadPixels)(0, 0, cw, ch, GL_BGRA, GL_UNSIGNED_BYTE, px);
+		if (px) {
+			lecture_ecran(&v->l, fbo, tampon, sw, sh, cw, ch, flip, px);
 			Rect c = intersect(rect(ox, oy, cw, ch), rect(0, 0, t->cw, t->ch));
 			for (int y = c.y; y < c.y + c.h; y++) {
 				uint32_t *o = t->canvas + (size_t)y * t->cw + c.x;

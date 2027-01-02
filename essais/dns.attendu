@@ -1,0 +1,6 @@
+MX 0, plusieurs 1, principal 5, nom 1
+TXT 0, spf 1
+SRV 0 : imap.gmail.com port 993 priorite 5
+A 0, adresses 2
+erreur rien.invalid type 15 : 9003 1
+erreur dns.google type 33 : 9501 1

@@ -54,7 +54,7 @@ Windows need a Wayland session. They have only been tried on the [BeretOS](https
 
 The ANSI code page is UTF-8, as with the Windows option of the same name. A program that hard-codes text in an older code page, such as 1252, shows wrong accents.
 
-`passerelle --analyse program.exe` tells you, without running it, whether a program can work and what is missing.
+`passerelle --inspect program.exe` (`--analyse` in version 0.2.0) tells you, without running it, whether a program can work and what is missing.
 
 ## Launch .exe files directly
 
@@ -67,7 +67,19 @@ echo ':exe:M::MZ::/usr/local/bin/passerelle:' | sudo tee /proc/sys/fs/binfmt_mis
 
 - Some distributions, such as recent Ubuntu, forbid unprivileged user namespaces. The program then runs without file isolation, and a warning says so.
 - The current directory is visible and writable, unless it is your home directory itself.
-- Network access is not filtered.
+- The sandbox looks at what the program asks for and cuts the network, sound, 3D or the right to start other programs when it has no use for them. When in doubt, it leaves access. A program that uses the network can reach all of it, unless you say otherwise.
+
+## Permissions
+
+These are newer than version 0.2.0: build from source to get them.
+
+```sh
+passerelle --permissions program.exe              # what it may use, and why
+passerelle --permission network=off program.exe   # remember a choice: on, off or auto
+passerelle --no-network program.exe               # for this launch only
+```
+
+Names: `network`, `sound`, `gamepads`, `downloads`.
 
 Files are kept in `~/.passerelle/c`, the `C:` drive. Set `PASSERELLE_C` to use another folder.
 
@@ -75,7 +87,7 @@ Files are kept in `~/.passerelle/c`, the `C:` drive. Set `PASSERELLE_C` to use a
 
 `sh build.sh` needs Docker or Podman, nothing else. Test programs are in `essais/`; `essais/comparer.sh` compares any two systems.
 
-Code comments and messages are in French. Bug reports in English or French are welcome: please include the output of `--analyse`.
+Options and help are in English; code comments and some messages are in French. Bug reports in English or French are welcome: please include the output of `--inspect`.
 
 ## Licence
 

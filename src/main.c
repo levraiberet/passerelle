@@ -1,7 +1,9 @@
 // passerelle : lance un programme Windows x86-64 sur BeretOS.
 #include "noyau.h"
 #include "dotnet.h"
+#include "droits.h"
 #include <sys/fsuid.h>
+#include <dirent.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -10,6 +12,7 @@
 int bac_enferme(bool child, const char *exe, int argc, char **argv, const char *racine);
 void apres_redemarrage(void);
 int bac_analyse(void);
+void courtier_lance(const char *exe, unsigned coupes), son_aide(void); // courtier.c, son.c
 
 void message_fatal(const char *title, const char *text) {
 	fflush(NULL);
@@ -18,6 +21,17 @@ void message_fatal(const char *title, const char *text) {
 		wchar16 *a = u16dup(text), *b = u16dup(title);
 		w_MessageBoxW(NULL, a, b, 0x10);
 	}
+}
+static void ancien_system32(const char *wow) {
+	char de[600], a[900], b[900];
+	snprintf(de, sizeof de, "%s/Windows/System32", c_root);
+	DIR *d = opendir(de);
+	for (struct dirent *e; d && (e = readdir(d));) {
+		snprintf(a, sizeof a, "%s/%s", de, e->d_name);
+		snprintf(b, sizeof b, "%s/%s", wow, e->d_name);
+		if (link(a, b)) continue; // les dossiers restent dans System32
+	}
+	if (d) closedir(d);
 }
 static void dirs(void) {
 	static const char *const d[] = {"", "/Windows", "/Windows/System32", "/Windows/Temp", "/Program Files", "/Program Files/Common Files", "/Program Files (x86)", "/Program Files (x86)/Common Files", "/ProgramData", "/Users", "/Users/beret", "/Users/beret/Desktop", "/Users/beret/Documents", "/Users/beret/Downloads",
@@ -33,7 +47,18 @@ static void dirs(void) {
 	for (size_t i = 0; i < sizeof d / sizeof *d; i++) { char p[600]; snprintf(p, sizeof p, "%s%s", c_root, d[i]); mkdir(p, 0755); }
 	char w[600];
 	snprintf(w, sizeof w, "%s/Windows/SysWOW64", c_root);
-	if (symlink("System32", w) && errno != EEXIST) perror("passerelle : SysWOW64"); // les memes fichiers
+	// SysWOW64 est un vrai dossier (redirection WOW64, texte.c). Un ancien C: en avait fait un lien vers System32 : ses
+	// fichiers y restent, et les programmes 32 bits les retrouvent par des liens durs.
+	struct stat sw;
+	if (!lstat(w, &sw) && S_ISLNK(sw.st_mode) && !unlink(w) && !mkdir(w, 0755)) ancien_system32(w);
+	else mkdir(w, 0755);
+	// cmd.exe est dans la passerelle (cmd.c), mais system() de Visual C++ verifie d'abord que le fichier existe : un fichier
+	// vide suffit, create_process (fils.c) le reconnait.
+	for (int i = 0; i < 2; i++) {
+		snprintf(w, sizeof w, "%s/Windows/%s/cmd.exe", c_root, i ? "SysWOW64" : "System32");
+		int fd = open(w, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+		if (fd >= 0) close(fd);
+	}
 	if (root) { setfsuid(0); setfsgid(0); }
 }
 static void set_root(void) {
@@ -44,9 +69,16 @@ static void set_root(void) {
 	if (!e && strstr(c_root, "/.passerelle")) { char p[600]; snprintf(p, sizeof p, "%s/.passerelle", getenv("HOME") ? getenv("HOME") : "/tmp"); mkdir(p, 0700); }
 }
 static void usage(void) {
-	fprintf(stderr, "usage : passerelle [--mesure] programme.exe [arguments]\n"
-		"        passerelle --analyse programme.exe [icone.png]   (sans rien executer)\n"
-		"        passerelle --imports programme.exe   (fonctions demandees, les absentes marquees *)\n");
+	fputs("Usage: passerelle [options] program.exe [arguments]\n"
+		"       passerelle [options] package.msi [/qn] [PROPERTY=value]\n\n"
+		"Options for this launch:\n"
+		"  --no-network, --no-sound, --no-gamepads, --no-downloads   take one permission away\n"
+		"  --timing                       show how long the launch takes\n\n"
+		"Without running the program:\n"
+		"  --inspect program.exe [icon.png]     can it work, and what is missing\n"
+		"  --imports program.exe                functions it asks for; missing ones are marked *\n"
+		"  --permissions program.exe            what it may use, and why\n"
+		"  --permission NAME=on|off|auto program.exe   change one (network, sound, gamepads, downloads)\n", stderr);
 	exit(2);
 }
 static Module *load(const char *path) {
@@ -208,22 +240,65 @@ static int interpreteur(const char *tail, int argc, char **argv) {
 	fflush(NULL);
 	return r > 255 && !(r & 255) ? 255 : r & 255;
 }
+// msiexec, expand, sc, schtasks (commandes.c) : pas de PE a charger non plus.
+const char *outil_nom(const char *program);
+bool outil_paquet(int argc, char **argv, char *out, size_t n);
+int outil_lance(const char *name, int argc, char **argv);
+int msi_analyse(const char *path);
+static int outil(const char *nom, bool child, int argc, char **argv) {
+	static char paquet[4096];
+	dirs();
+	// Sans paquet, le « programme » est un nom dans C: (le vrai /proc/self/exe est sous un dossier interdit).
+	if (!outil_paquet(argc, argv, paquet, sizeof paquet)) snprintf(paquet, sizeof paquet, "%s/Windows/System32/%s.exe", c_root, nom);
+	// Les dossiers nommes par TARGETDIR=/... doivent rester visibles, sinon les fichiers iraient dans un /tmp prive.
+	char **vu = calloc(argc + 1, sizeof *vu);
+	for (int i = 0; i < argc; i++) {
+		char *eq = strchr(argv[i], '=');
+		vu[i] = eq && eq[1] == '/' ? eq + 1 : argv[i];
+		if (!child && geteuid() && vu[i] != argv[i] && !strncasecmp(argv[i], "TARGETDIR=", 10)) mkdir(vu[i], 0755);
+	}
+	if (bac_enferme(child, paquet, argc, vu, NULL)) return 126;
+	free(vu);
+	if (!child) apres_redemarrage();
+	setvbuf(stdout, NULL, _IONBF, 0);
+	snprintf(exe_winpath, sizeof exe_winpath, "C:\\Windows\\System32\\%s.exe", nom);
+	seh_init();
+	seh_thread_init();
+	teb_setup(NULL, NULL);
+	char **v = calloc(argc + 2, sizeof *v);
+	v[0] = exe_winpath;
+	memcpy(v + 1, argv, argc * sizeof *v);
+	noyau_init(argc + 1, v);
+	int r = outil_lance(nom, argc, argv);
+	fflush(NULL);
+	return r > 255 && !(r & 255) ? 255 : r & 255;
+}
 int main(int argc, char **argv) {
 	struct timespec t0;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	int i = 1, what = 0;
+	if (argc == 3 && !strcmp(argv[1], "--serveur-gl")) { // 3D des programmes 32 bits (gl32_serveur.c)
+		int gl_serveur(int sock);
+		return gl_serveur(atoi(argv[2]));
+	}
 	if (argc == 2 && !strcmp(argv[1], "--table")) {
 		extern const WinFn __start_winfn[], __stop_winfn[];
 		for (const WinFn *f = __start_winfn; f < __stop_winfn; f++) printf("%s %p\n", f->name, f->fn);
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "--son")) son_aide(); // sortie du son (lancee par le courtier)
 	bool child = false, cmd = false;
+	const char *regle = NULL;
 	while (i < argc && !strncmp(argv[i], "--", 2)) {
-		if (!strcmp(argv[i], "--mesure")) mesure = 1;
+		if (!strcmp(argv[i], "--timing") || !strcmp(argv[i], "--mesure")) mesure = 1;
 		else if (!strcmp(argv[i], "--enfant")) child = true;
 		else if (!strcmp(argv[i], "--cmd") && child) { cmd = true; i++; break; } // suivi de la ligne de cmd.exe
-		else if (!strcmp(argv[i], "--analyse")) what = 1;
+		else if (!strcmp(argv[i], "--outil") && i + 1 < argc && outil_nom(argv[i + 1])) { set_root(); return outil(outil_nom(argv[i + 1]), child, argc - i - 2, argv + i + 2); }
+		else if (!strcmp(argv[i], "--inspect") || !strcmp(argv[i], "--analyse")) what = 1;
 		else if (!strcmp(argv[i], "--imports")) what = 3;
+		else if (!strcmp(argv[i], "--permissions")) what = 4;
+		else if (droits_option(argv[i])) {}
+		else if (!strcmp(argv[i], "--permission") && i + 2 < argc) { regle = argv[++i]; what = 4; }
 		else if (!strcmp(argv[i], "--")) { i++; break; }
 		else usage();
 		i++;
@@ -238,11 +313,28 @@ int main(int argc, char **argv) {
 	const char *icon = what == 1 && i + 1 < argc ? argv[i + 1] : NULL; // avant que les arguments du raccourci ne s'intercalent
 	if (what != 3) argv = shortcut(&argc, argv, i);
 	const char *path = argv[i];
+	// « paquet.msi [options] » et « msiexec.exe ... » : nos programmes, quand aucun fichier de ce nom n'existe
+	size_t lp = strlen(path);
+	if (what == 1 && lp > 4 && !strcasecmp(path + lp - 4, ".msi")) return msi_analyse(path);
+	if (!what && lp > 4 && !strcasecmp(path + lp - 4, ".msi")) {
+		char **v = calloc(argc - i + 2, sizeof *v);
+		int n = 0;
+		for (int k = i + 1; k < argc; k++) { // « x.msi /x » : le mode demande passe avant
+			const char *a = argv[k];
+			if ((*a == '/' || *a == '-') && a[1] && strchr("xXaAfF", a[1]) && (!a[2] || (a[1] | 32) == 'f')) v[0] = argv[k];
+		}
+		n = v[0] ? 1 : 0;
+		if (!n) v[n++] = "/i";
+		v[n++] = argv[i];
+		for (int k = i + 1; k < argc; k++) if (argv[k] != v[0]) v[n++] = argv[k];
+		return outil("msiexec", child, n, v);
+	}
+	if (!what && outil_nom(path) && access(path, F_OK)) return outil(outil_nom(path), child, argc - i - 1, argv + i + 1);
 	static char found[4096];
 	if (access(path, F_OK)) { win2lin(path, found, sizeof found); if (!access(found, F_OK)) path = found; }
 	// .NET avant le reste : ces programmes « 32 bits » tournent dans le moteur 64 bits, pas dans passerelle32.
 	static DotFichiers dn;
-	if (what != 3 && dn_ouvre(path, &dn)) {
+	if (what != 3 && what != 4 && dn_ouvre(path, &dn)) {
 		if (what == 1) { alarm(10); return dn_analyse(path, &dn); }
 		dirs();
 		static char vrai[4096];
@@ -257,6 +349,7 @@ int main(int argc, char **argv) {
 		dirs();
 		static char lot[4096], tail[8192];
 		if (!realpath(path, lot)) { fprintf(stderr, "passerelle : %s : fichier introuvable\n", path); return 127; }
+		if (!child) bac_coupe(droits_coupes(lot));
 		if (bac_enferme(child, lot, argc - i - 1, argv + i + 1, NULL)) return 126;
 		char win[4096];
 		lin2win(lot, win, sizeof win);
@@ -264,6 +357,11 @@ int main(int argc, char **argv) {
 		for (int k = i + 1; k < argc && o < sizeof tail - 1; k++) o += snprintf(tail + o, sizeof tail - o, strchr(argv[k], ' ') ? " \"%s\"" : " %s", argv[k]);
 		if (o < sizeof tail - 1) strcpy(tail + o, "\"");
 		return interpreteur(tail, 1, argv + i);
+	}
+	if (regle || what == 4) {
+		static char vrai[4096];
+		if (!realpath(path, vrai)) { fprintf(stderr, "passerelle : %s : fichier introuvable\n", path); return 127; }
+		return regle ? droits_regle(vrai, regle) : droits_dit(vrai);
 	}
 	other_size(path, argv);
 	if (what == 1) return analyse(path, icon);
@@ -273,6 +371,8 @@ int main(int argc, char **argv) {
 	if (!realpath(path, abs)) { fprintf(stderr, "passerelle : %s : fichier introuvable\n", path); return 127; }
 	void gl_relais(char **argv, const char *exe); // glbase.c : programmes 3D, variante dynamique dans les logiciels du SSD
 	if (!child) gl_relais(argv, abs);
+	const unsigned coupes = child ? 0 : droits_coupes(abs); // un processus fils a deja ceux de son parent
+	if (!child) bac_coupe(coupes), courtier_lance(abs, coupes); // son et manettes : avant de perdre les droits
 	// Bac a sable : jamais root, jamais acces aux donnees des autres.
 	if (bac_enferme(child, abs, argc - i - 1, argv + i + 1, NULL)) return 126;
 	if (!child) apres_redemarrage();
@@ -281,6 +381,7 @@ int main(int argc, char **argv) {
 	seh_init();
 	seh_thread_init();
 	Module *m = load(abs);
+	img_ferme();
 	// Le TEB doit exister avant les appels aux fonctions Windows du demarrage.
 	size_t stack = *(uintptr_t *)(m->base + *(uint32_t *)(m->base + 0x3c) + 24 + 72);
 	teb_setup(NULL, NULL);

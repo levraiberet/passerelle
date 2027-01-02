@@ -1261,7 +1261,8 @@ W(DWORD, MsgWaitForMultipleObjects, DWORD n, const HANDLE *h, BOOL all, DWORD ms
 		pump(n ? 2 : d < 0 ? (ms == ~0u ? -1 : (int)(end - now_ms())) : d);
 	}
 }
-W(DWORD, MsgWaitForMultipleObjectsEx, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD flags) { return w_MsgWaitForMultipleObjects(n, h, flags & 1, ms, mask); }
+DWORD apc_msgwait(DWORD n, const HANDLE *h, DWORD ms, DWORD mask); // apc.c
+W(DWORD, MsgWaitForMultipleObjectsEx, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD flags) { return flags & 2 ? apc_msgwait(n, h, ms, mask) : w_MsgWaitForMultipleObjects(n, h, flags & 1, ms, mask); }
 W(unsigned, RegisterWindowMessageA, const char *s) {
 	static char *names[256];
 	static int n;
@@ -1350,7 +1351,9 @@ W(BOOL, SetCursorPos, int x, int y) { return 1; }
 W(BOOL, TrackMouseEvent, void *t) { return 1; }
 ALIAS_AS("_TrackMouseEvent", w_TrackMouseEvent)
 
+void di_touche(int code, bool down), di_roue(int delta); // dinput.c
 void ev_key(int code, bool down, uint32_t sym, uint32_t cp, bool repeat) {
+	if (!repeat) di_touche(code, down);
 	int vk = vk_of(sym, code);
 	if (down) keys[vk] = (keys[vk] ^ (repeat ? 0 : 2)) | 1; else keys[vk] &= ~1;
 	uint32_t c = cp;
@@ -1432,6 +1435,7 @@ void ev_mouse(HWND top, int x, int y, int what, int button) {
 	}
 }
 void ev_wheel(HWND top, int x, int y, int delta, bool horizontal) {
+	if (!horizontal) di_roue(delta);
 	Win *t = win_of(top);
 	if (menu_active()) { menu_wheel(delta); return; }
 	tip_hide();
@@ -1448,6 +1452,7 @@ void ev_focus(HWND top, bool in) {
 	else {
 		menu_close();
 		memset(keys, 0, sizeof keys);
+		di_touche(-1, false);
 		buttons = 0;
 		state_mods = 0;
 		if (active_top == t) { t->focus_save = focus_win && top_of(focus_win) == t ? focus_win->h : t->focus_save; set_focus(NULL); activate(NULL); }

@@ -1,0 +1,5 @@
+#ifdef BITS32
+1 TYPELIB "invoke32.tlb"
+#else
+1 TYPELIB "invoke64.tlb"
+#endif

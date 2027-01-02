@@ -101,7 +101,8 @@ static bool ajuste(Cible *c, DC *d, bool relier) {
 		c->s = s; c->w = w; c->h_ = h;
 		relier = true;
 	}
-	bool ok = !relier || !courant || gl_courant(c->s, courant->c);
+	// un second fil sur la meme fenetre (chargement) : le tampon est deja pris, son contexte reste sans image
+	bool ok = !relier || !courant || gl_courant(c->s, courant->c) || gl_courant(NULL, courant->c);
 	gl_tampon_fin(vieux);
 	return ok;
 }

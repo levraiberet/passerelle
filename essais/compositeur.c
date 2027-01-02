@@ -1,7 +1,10 @@
 // Bureau Wayland d'essai, sans ecran : juste ce que la passerelle demande. Il garde la derniere image de chaque sorte
 // de surface (vue.bmp : la sous-surface 3D ; fenetre.bmp : la fenetre) et compte les images recues.
 // Usage : compositeur <dossier> <programme> [arguments...] ; le code de sortie est celui du programme.
-// Construction (racine de build.sh) : voir essais/d3d/essai32.sh.
+// CLAVIER="~~bonjour{enter}^s!" : frappes (clavier US) une fois la premiere fenetre montree ; ~ : attendre 1 s, ^x : Ctrl+x,
+// {enter} {tab} {esc} : touches, ! : garder l'image (etape1.bmp, etape2.bmp...). A la fin, le programme est arrete apres 2 s.
+// Construction (racine de build.sh) : voir essais/d3d/essai32.sh, avec en plus -lxkbcommon.
+#define _GNU_SOURCE
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +13,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wayland-server.h>
+#include <sys/mman.h>
+#include <xkbcommon/xkbcommon.h>
 #include "xdg-shell-serveur.h"
 
 typedef struct { struct wl_resource *r, *tampon, *xdg, *top; int vue, mappee; struct wl_listener mort; } Surf;
@@ -19,6 +24,10 @@ static unsigned images[2];
 static struct { uint32_t *px; int w, h; } derniere[2];
 static int code = 1;
 static pid_t fils;
+static struct wl_resource *clavier, *actif; // le clavier du programme, la surface qui a le foyer
+static struct wl_resource *fenetres[64];
+static int nfenetres;
+static void bmp(const char *nom, int k);
 
 static void detruit(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
 static void rien0(struct wl_client *c, struct wl_resource *r) {}
@@ -65,11 +74,14 @@ static void valide(struct wl_client *c, struct wl_resource *r) {
 		wl_array_release(&etats);
 		xdg_surface_send_configure(s->xdg, wl_display_next_serial(ecran));
 		s->mappee = 1;
+		if (nfenetres < 64) fenetres[nfenetres++] = r;
 	}
 }
 static const struct wl_surface_interface surface_i = {detruit, attache, rien4, image_voulue, rien_res, rien_res, valide, rien_i, rien_i, rien4};
 static void surface_morte(struct wl_resource *r) {
 	Surf *s = wl_resource_get_user_data(r);
+	for (int i = 0; i < nfenetres; i++) if (fenetres[i] == r) memmove(fenetres + i, fenetres + i + 1, (--nfenetres - i) * sizeof *fenetres), i--;
+	if (actif == r) actif = NULL;
 	if (s->tampon) wl_list_remove(&s->mort.link);
 	free(s);
 }
@@ -108,6 +120,82 @@ static void cree_xdg(struct wl_client *c, struct wl_resource *r, uint32_t id, st
 	wl_resource_set_implementation(s->xdg, &xdg_i, s, NULL);
 }
 static const struct xdg_wm_base_interface wm_i = {.destroy = detruit, .get_xdg_surface = cree_xdg, .pong = rien_u};
+
+// --- clavier joue depuis CLAVIER --------------------------------------------------------------------------------
+static struct wl_event_source *minuterie;
+static char *keymap_texte;
+static const char *script;
+static int etapes;
+static uint32_t temps(void) { static uint32_t t; return t += 10; }
+static const struct wl_keyboard_interface clavier_i = {detruit};
+static const struct wl_pointer_interface pointeur_i = {.release = detruit};
+static void donne_clavier(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+	clavier = wl_resource_create(c, &wl_keyboard_interface, wl_resource_get_version(r), id);
+	wl_resource_set_implementation(clavier, &clavier_i, NULL, NULL);
+	int fd = memfd_create("keymap", 0);
+	size_t n = strlen(keymap_texte) + 1;
+	if (write(fd, keymap_texte, n) != (ssize_t)n) return;
+	wl_keyboard_send_keymap(clavier, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, n);
+	close(fd);
+}
+static void donne_pointeur(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+	wl_resource_set_implementation(wl_resource_create(c, &wl_pointer_interface, wl_resource_get_version(r), id), &pointeur_i, NULL, NULL);
+}
+static void donne_tactile(struct wl_client *c, struct wl_resource *r, uint32_t id) {}
+static const struct wl_seat_interface siege_i = {donne_pointeur, donne_clavier, donne_tactile, detruit};
+static void lie_siege(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+	struct wl_resource *r = wl_resource_create(c, &wl_seat_interface, v, id);
+	wl_resource_set_implementation(r, &siege_i, NULL, NULL);
+	wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_KEYBOARD);
+}
+static void touche(int code, int mods) { // code evdev ; mods : 1 maj, 4 ctrl
+	wl_keyboard_send_modifiers(clavier, wl_display_next_serial(ecran), mods, 0, 0, 0);
+	wl_keyboard_send_key(clavier, wl_display_next_serial(ecran), temps(), code, 1);
+	wl_keyboard_send_key(clavier, wl_display_next_serial(ecran), temps(), code, 0);
+	wl_keyboard_send_modifiers(clavier, wl_display_next_serial(ecran), 0, 0, 0, 0);
+}
+static int code_de(char c, int *mods) { // disposition US
+	static const char *const rangs[] = {"1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"};
+	static const int debut[] = {2, 16, 30, 44};
+	if (c == ' ') return 57;
+	if (c >= 'A' && c <= 'Z') { *mods |= 1; c += 32; }
+	for (int i = 0; i < 4; i++) { const char *p = strchr(rangs[i], c); if (p && c) return debut[i] + (int)(p - rangs[i]); }
+	return 0;
+}
+static int joue(void *d) {
+	struct wl_resource *f = nfenetres ? fenetres[nfenetres - 1] : NULL;
+	int delai = 60;
+	if (!clavier || !f) delai = 200;
+	else if (f != actif) {
+		struct wl_array k;
+		wl_array_init(&k);
+		wl_keyboard_send_enter(clavier, wl_display_next_serial(ecran), f, &k);
+		wl_array_release(&k);
+		actif = f;
+		delai = 300;
+	} else if (!*script) {
+		static int fin;
+		if (fin++) { kill(fils, SIGTERM); return 0; }
+		delai = 2000;
+	} else {
+		char c = *script++;
+		int mods = 0;
+		if (c == '~') delai = 1000;
+		else if (c == '!') { char n[32]; snprintf(n, sizeof n, "etape%d.bmp", ++etapes); bmp(n, 0); fprintf(stderr, "image %s\n", n); }
+		else if (c == '{') {
+			if (!strncmp(script, "enter}", 6)) touche(28, 0), script += 6;
+			else if (!strncmp(script, "tab}", 4)) touche(15, 0), script += 4;
+			else if (!strncmp(script, "esc}", 4)) touche(1, 0), script += 4;
+			delai = 300;
+		} else {
+			if (c == '^') mods = 4, c = *script++, delai = 500;
+			int k = code_de(c, &mods);
+			if (k) touche(k, mods);
+		}
+	}
+	wl_event_source_timer_update(minuterie, delai);
+	return 0;
+}
 
 #define LIE(nom, iface, impl) static void nom(struct wl_client *c, void *d, uint32_t v, uint32_t id) { \
 	wl_resource_set_implementation(wl_resource_create(c, &iface, v, id), &impl, NULL, NULL); }
@@ -150,6 +238,16 @@ int main(int argc, char **argv) {
 	wl_global_create(ecran, &wl_compositor_interface, 4, NULL, lie_compositeur);
 	wl_global_create(ecran, &wl_subcompositor_interface, 1, NULL, lie_sous);
 	wl_global_create(ecran, &xdg_wm_base_interface, 2, NULL, lie_wm);
+	if ((script = getenv("CLAVIER"))) {
+		struct xkb_context *x = xkb_context_new(0);
+		struct xkb_rule_names noms = {.layout = "us"};
+		struct xkb_keymap *k = xkb_keymap_new_from_names(x, &noms, 0);
+		if (!k) { fprintf(stderr, "clavier : pas de disposition\n"); return 2; }
+		keymap_texte = xkb_keymap_get_as_string(k, XKB_KEYMAP_FORMAT_TEXT_V1);
+		wl_global_create(ecran, &wl_seat_interface, 5, NULL, lie_siege);
+		minuterie = wl_event_loop_add_timer(wl_display_get_event_loop(ecran), joue, NULL);
+		wl_event_source_timer_update(minuterie, 500);
+	}
 	wl_event_loop_add_signal(wl_display_get_event_loop(ecran), SIGCHLD, enfant_fini, NULL);
 	char prise[1200];
 	snprintf(prise, sizeof prise, "%s/%s", run, nom);

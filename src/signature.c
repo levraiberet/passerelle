@@ -147,8 +147,8 @@ static int autre, p256; // leurs adresses servent de poignees d'algorithme
 typedef struct { uint32_t magic; Pt q; uint8_t blob[72]; } Cle;
 #define CLE_MAGIC 0x50323536
 static bool w_est(const wchar16 *a, const char *b) { char *u = a ? u8dup(a) : NULL; bool r = u && !strcmp(u, b); free(u); return r; }
-W(long, BCryptOpenAlgorithmProvider, void **h, const wchar16 *id, const wchar16 *impl, DWORD f) { (void)impl; if (!h) return PARAMETRE; extern void *bcrypt_alg(const wchar16 *, uint32_t); void *a = bcrypt_alg(id, f); *h = w_est(id, "ECDSA_P256") ? &p256 : a ? a : &autre; return 0; } // les autres s'ouvrent, leurs operations non
-W(long, BCryptCloseAlgorithmProvider, void *h, DWORD f) { (void)h; (void)f; return 0; }
+W(long, BCryptOpenAlgorithmProvider, void **h, const wchar16 *id, const wchar16 *impl, DWORD f) { (void)impl; if (!h) return PARAMETRE; extern void *bcrypt_alg(const wchar16 *, uint32_t); void *a = bcrypt_alg(id, f); extern void *aes_provider(void); if (w_est(id, "AES")) { *h = aes_provider(); return 0; } *h = w_est(id, "ECDSA_P256") ? &p256 : a ? a : &autre; return 0; } // les autres s'ouvrent, leurs operations non
+W(long, BCryptCloseAlgorithmProvider, void *h, DWORD f) { (void)f; extern bool aes_is(const void *); extern long aes_destroy(void *); if (aes_is(h)) aes_destroy(h); return 0; }
 W(long, BCryptImportKeyPair, void *a, void *imp, const wchar16 *type, void **k, const uint8_t *in, DWORD n, DWORD f) {
 	(void)f;
 	if (!k) return PARAMETRE;
@@ -166,7 +166,7 @@ W(long, BCryptImportKeyPair, void *a, void *imp, const wchar16 *type, void **k, 
 	*k = c;
 	return 0;
 }
-W(long, BCryptDestroyKey, void *k) { Cle *c = k; if (!c || c->magic != CLE_MAGIC) return (long)0xc0000008; c->magic = 0; free(c); return 0; }
+W(long, BCryptDestroyKey, void *k) { extern bool aes_is(const void *); extern long aes_destroy(void *); if (aes_is(k)) return aes_destroy(k); Cle *c = k; if (!c || c->magic != CLE_MAGIC) return (long)0xc0000008; c->magic = 0; free(c); return 0; }
 W(long, BCryptVerifySignature, void *k, void *pad, const uint8_t *hash, DWORD hn, const uint8_t *sig, DWORD sn, DWORD f) {
 	(void)f;
 	const Cle *c = k;

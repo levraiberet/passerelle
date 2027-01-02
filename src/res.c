@@ -28,6 +28,7 @@ static uint32_t entry(const uint8_t *base, uint32_t size, uint32_t dir, const vo
 	}
 	return 0;
 }
+uint16_t nls_user_lcid(void); // nls.c
 const uint8_t *res_find(const Module *m, const void *type, const void *name, uint32_t *size) {
 	uint32_t va = m->dir[2].va, len = m->dir[2].size;
 	const uint8_t *base = va ? rva(m, va, len) : NULL;
@@ -39,7 +40,7 @@ const uint8_t *res_find(const Module *m, const void *type, const void *name, uin
 	if (!(a >> 31)) return NULL;
 	uint32_t b = entry(base, len, a & 0x7fffffff, name, !name);
 	if (!(b >> 31)) return NULL;
-	uint32_t c = entry(base, len, b & 0x7fffffff, (void *)0x40c, false);
+	uint32_t c = entry(base, len, b & 0x7fffffff, (void *)(uintptr_t)nls_user_lcid(), false);
 	if (!c) c = entry(base, len, b & 0x7fffffff, NULL, true);
 	if (!c || c >> 31 || c > len || len - c < 16) return NULL;
 	uint32_t drva = r32(base + c), dsz = r32(base + c + 4);

@@ -20,6 +20,8 @@ typedef struct Obj {
 	Teb *teb;
 	void *pipe;        // tube nomme (tubes.c)
 	bool skip_sync;    // pas d'annonce sur le port quand l'operation reussit tout de suite
+	uint8_t nt_kind;   // peripherique ouvert par ntdll (ntdll.c)
+	int autre;         // tube anonyme : bout client en attente (descripteur + 1, -1 : pris)
 	void *data;        // chemin, recherche, contexte de fil
 } Obj;
 Obj *obj_new(int type, HANDLE *h);
@@ -40,7 +42,13 @@ int shared_open(const char *name, int type, bool create, bool *existed, char **p
 void shared_close(int fd, const char *path);
 HANDLE pipe_open(const char *name, DWORD access); // tubes.c : 0 si le nom n'est pas un tube
 void pipe_close(Obj *o);
+bool fd_is_pipe(int fd);          // fichiers.c
+HANDLE pipe_anon(void);          // serveur d'un tube anonyme ; son bout client attend dans Obj.autre
+HANDLE pipe_wrap_anon(int fd);
+void afd_closing(HANDLE h);      // ntdll.c : sondages AFD d'une poignee qu'on ferme
+int afd_cancel(HANDLE h, const void *io);
 BOOL pipe_rw(HANDLE h, void *b, DWORD n, DWORD *done, void *ov, bool wr);
+BOOL pipe_rw_apc(HANDLE h, void *b, DWORD n, void *ov, void *fn, bool wr); // ReadFileEx, WriteFileEx
 BOOL pipe_peek(HANDLE h, void *b, DWORD n, DWORD *rd, DWORD *avail, DWORD *left);
 void pipe_flush(HANDLE h);
 BOOL net_rw(HANDLE h, int fd, void *b, DWORD n, DWORD *done, void *ov, bool wr); // reseau.c : socket superposee

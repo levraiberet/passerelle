@@ -104,7 +104,7 @@ static void finish(Op *op, bool sync) {
 	if (port && !((uintptr_t)ev & 1) && !skip) port_post(port, op->bytes, key, v, op->status);
 	if (op->apc) {
 		int err = op->status ? (int)win_of_nt(op->status) : 0;
-		apc_post(op->tid, op->apc, 4, err && op->apc_err ? op->apc_err(err) : err, op->bytes, (uintptr_t)v, 0);
+		apc_post(op->tid, op->apc, op->apc_n ? op->apc_n : 4, err && op->apc_err ? op->apc_err(err) : err, op->bytes, (uintptr_t)v, 0);
 	}
 	wake_all();
 }

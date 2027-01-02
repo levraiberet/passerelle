@@ -159,7 +159,7 @@ static int analyse(const char *path, const char *icon) {
 	line("version", ver);
 	line("bits", !pe_facts.valid ? "?" : pe_facts.bits == 32 ? "32" : "64");
 	line("type", !pe_facts.valid ? "?" : pe_facts.subsystem == 2 ? "fenetre" : "console");
-	line("manque", first_missing);
+	line("manque", *first_missing ? first_missing : first_optional);
 	snprintf(num, sizeof num, "%d", nmissing);
 	line("manquantes", num);
 	line("icone", icone ? "oui" : "non");

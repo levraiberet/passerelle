@@ -25,7 +25,7 @@ Rect intersect(Rect a, Rect b);
 Rect unite(Rect a, Rect b);
 
 // --- gfx.c : dessin logiciel -------------------------------------------------
-enum { F_REG, F_BOLD, F_MONO, F_ICON, F_COUNT };
+enum { F_REG, F_BOLD, F_MONO, F_ICON, F_COUNT, F_MONOB }; // F_MONOB : F_MONO epaissie, sans police de plus en memoire
 extern int gfx_ui_scale; // taille des polices de l'interface, en 64e du corps demande
 enum { LEFT, CENTER, RIGHT };
 enum { C_TL = 1, C_TR = 2, C_BR = 4, C_BL = 8, C_ALL = 15 };
@@ -77,7 +77,7 @@ uint8_t *theme_paint(int w, int h); // peint le fond d'ecran de la teinte et du 
 enum Icon { I_START, I_MONITOR, I_BOX, I_LOG, I_TERM, I_SYSTEM, I_POWER, I_RESTART, I_SEARCH, I_TEMP, I_NET, I_MIN, I_MAX,
 	I_RESTORE, I_CLOSE, I_CPU, I_MEM, I_DISK, I_LIST, I_FOLDER, I_FILE, I_EDIT, I_CALC, I_TUNE, I_BOLT, I_LEFT, I_RIGHT, I_UP, I_CAMERA, I_CHECK, I_GLOBE, I_VIM, I_CODE, I_APP, I_WIFI, I_SOUND, I_MUTE, I_IMAGE,
 	I_CUT, I_COPY, I_PASTE, I_RENAME, I_TRASH, I_ADD, I_MOON, I_BACK, I_FORWARD, I_LEAF, I_RESTOREF, I_ARCHIVE, I_DOWN, I_MORE,
-	I_OPEN, I_INFO, I_WARN, I_ERROR, I_SELALL, I_EYE, I_NEWDIR, I_NEWFILE, I_REDO, I_SAVE, I_PROPS, I_SORT, I_PIN, I_SHARE, I_PERSON, I_DEVICES, I_PAINT, I_APPS, I_CLOCK, I_SHIELD, I_SYNC, I_KEYBOARD, I_GPU, I_SERVICE, I_FOLD };
+	I_OPEN, I_INFO, I_WARN, I_ERROR, I_SELALL, I_EYE, I_NEWDIR, I_NEWFILE, I_REDO, I_SAVE, I_PROPS, I_SORT, I_PIN, I_SHARE, I_PERSON, I_DEVICES, I_PAINT, I_APPS, I_CLOCK, I_SHIELD, I_SYNC, I_KEYBOARD, I_GPU, I_SERVICE, I_FOLD, I_MIC };
 void icon(enum Icon i, int cx, int cy, int size, Color c);
 
 // --- plat.c : ecran, clavier, souris ------------------------------------------
@@ -246,6 +246,9 @@ void sys_sample(void);
 float sys_last(int series);
 extern int power_mode; // 0 silencieux, 1 equilibre, 2 performance
 void power_mode_set(int m);
+extern bool power_elan;
+void power_boost(void), power_launch(void); // geste de l'utilisateur : pleine vitesse un court instant
+int power_timeout(void);
 typedef struct { int pid; char name[40]; float cpu; long rss; uint64_t ticks; bool kernel; int ppid, sid, tty; float io; uint64_t iob; } Proc; // io : octets/s lus et ecrits
 int sys_procs(Proc **out); // trie par processeur puis memoire
 void fmt_pct(char *buf, size_t n, double v);
@@ -254,7 +257,9 @@ int read_file(const char *path, char *buf, size_t n);
 
 // --- son.c
 extern int sound_volume, sound_want;
-extern bool sound_mute;
+extern bool sound_mute, sound_mic;
+bool sound_mic_there(void);
+void sound_mic_set(bool on);
 void sound_scan(void);
 bool sound_on(void);
 const char *sound_name(void);

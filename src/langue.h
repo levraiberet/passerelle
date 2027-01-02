@@ -13,6 +13,7 @@ typedef struct Langue {
 	const char *court, *longue, *heure;         // formats de %x, %#x et %X
 } Langue;
 extern const Langue langue_c;
+const char *langue_systeme(void); // « fr-FR »... d apres LC_ALL, LC_MESSAGES, LANG
 const Langue *langue_trouver(const char *nom, char *canon, size_t n); // NULL : nom inconnu
 typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; } LTm;
 size_t langue_date(const Langue *l, char *d, size_t n, const char *fmt, const LTm *t); // strftime de Microsoft

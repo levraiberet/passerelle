@@ -288,6 +288,7 @@ W(int, SetTextCharacterExtra, DC *d, int e) { return 0; }
 W(int, SetStretchBltMode, DC *d, int m) { int o = d->stretch; d->stretch = m; return o ? o : 1; }
 W(int, SetROP2, DC *d, int m) { int o = d->rop; d->rop = m; return o ? o : 13; }
 W(int, SetMapMode, DC *d, int m) { return 1; }
+W(int, GetROP2, DC *d) { return d && d->rop ? d->rop : 13; }
 W(int, SetPolyFillMode, DC *d, int m) { return 1; } // toujours alterne
 W(BOOL, SetBrushOrgEx, DC *d, int x, int y, Point *old) { if (old) *old = (Point){0, 0}; return 1; }
 W(BOOL, SetViewportOrgEx, DC *d, int x, int y, Point *old) { if (old) *old = (Point){-d->worg.x, -d->worg.y}; d->worg = (Point){-x, -y}; return 1; }
@@ -778,6 +779,23 @@ W(int, ExtSelectClipRgn, DC *d, const Gdi *g, int mode) { // les coordonnees d'u
 }
 W(int, SelectClipRgn, DC *d, const Gdi *g) { return w_ExtSelectClipRgn(d, g, 5); }
 W(int, OffsetClipRgn, DC *d, int x, int y) { if (d->rgn) rgn_offset(d->rgn, x, y); d->clip.x += x; d->clip.y += y; return d->rgn ? 3 : 2; }
+// Seul MM_TEXT existe : il ne reste que l'origine de la fenetre.
+W(BOOL, DPtoLP, DC *d, Point *p, int n) { if (!d || !p) return 0; for (int i = 0; i < n; i++) p[i].x += d->worg.x, p[i].y += d->worg.y; return 1; }
+W(BOOL, OffsetWindowOrgEx, DC *d, int x, int y, Point *old) { if (!d) return 0; if (old) *old = d->worg; d->worg = (Point){d->worg.x + x, d->worg.y + y}; return 1; }
+W(int, GetClipRgn, DC *d, Gdi *g) { // 0 : pas de region choisie, 1 : copiee dans g
+	if (!d || !g || g->type != O_REGION) return -1;
+	if (d->rgn) {
+		extern WINAPI int w_CombineRgn(Gdi *, const Gdi *, const Gdi *, int);
+		w_CombineRgn(g, d->rgn, NULL, 5);
+		rgn_offset(g, -d->ox, -d->oy);
+		return 1;
+	}
+	Rect f = full_clip(d);
+	if (d->clip.x == f.x && d->clip.y == f.y && d->clip.w == f.w && d->clip.h == f.h) return 0;
+	extern WINAPI BOOL w_SetRectRgn(Gdi *, int, int, int, int);
+	w_SetRectRgn(g, d->clip.x - d->ox, d->clip.y - d->oy, d->clip.x + d->clip.w - d->ox, d->clip.y + d->clip.h - d->oy);
+	return 1;
+}
 W(int, GetClipBox, DC *d, WRect *r) {
 	Rect c = intersect(d->clip, rect(0, 0, d->w, d->h));
 	*r = (WRect){c.x - d->ox + d->worg.x, c.y - d->oy + d->worg.y, c.x + c.w - d->ox + d->worg.x, c.y + c.h - d->oy + d->worg.y};

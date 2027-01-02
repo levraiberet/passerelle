@@ -1,6 +1,7 @@
 // kernel32 : poignees, fichiers, repertoires, recherche, console.
 #include "noyau.h"
 #include "aio.h"
+#include <sys/socket.h>
 #include <dirent.h>
 #include <fnmatch.h>
 #include <poll.h>
@@ -46,6 +47,7 @@ static void obj_drop(Obj *o) {
 		if (o->type == H_FILE && o->data) dir_watch_close(o);
 		if (o->delete_on_close && o->data) remove(o->data);
 		if (o->fd > 2) close(o->fd);
+		if (o->autre > 0) close(o->autre - 1);
 		free(o->data);
 	} else if (o->type == H_FIND) { if (o->data) closedir(o->data); }
 	else if (o->type == H_CHANGE) change_free(o->data);
@@ -57,7 +59,7 @@ static void obj_drop(Obj *o) {
 }
 BOOL obj_close(HANDLE h) {
 	uintptr_t v = (uintptr_t)h;
-	if (v && !(v & 3) && v / 4 < NH && handles[v / 4] && handles[v / 4]->type == H_FILE) aio_cancel(h, NULL); // avant le verrou des poignees
+	if (v && !(v & 3) && v / 4 < NH && handles[v / 4] && handles[v / 4]->type == H_FILE) afd_closing(h), aio_cancel(h, NULL); // avant le verrou des poignees
 	pthread_mutex_lock(&hl);
 	Obj *o = v && !(v & 3) && v / 4 < NH ? handles[v / 4] : NULL;
 	if (o) { handles[v / 4] = NULL; obj_drop(o); }
@@ -144,13 +146,17 @@ static HANDLE open_lin(const char *path, const struct stat *vu, DWORD access, DW
 	SETERR(existed && (creation == 2 || creation == 4) ? 183 : 0);
 	return h;
 }
+static HANDLE pipe_flags(HANDLE t, DWORD flags) { // FILE_FLAG_OVERLAPPED, que NtQueryInformationFile redira
+	if (t != (HANDLE)-1) obj_get(t, H_FILE)->flags |= flags & 0x40000000;
+	return t;
+}
 W(HANDLE, CreateFileW, const wchar16 *name, DWORD access, DWORD share, void *sa, DWORD creation, DWORD flags, HANDLE tmpl) {
 	(void)share; (void)sa; (void)tmpl;
 	char p[4096];
 	char *u = u8dup(name);
 	HANDLE t = pipe_open(u, access);
 	free(u);
-	if (t) return t;
+	if (t) return pipe_flags(t, flags);
 	struct stat st;
 	bool existe = !w2lin_stat(name, p, sizeof p, &st);
 	return open_lin(p, existe ? &st : NULL, access, creation, flags);
@@ -159,7 +165,7 @@ W(HANDLE, CreateFileA, const char *name, DWORD access, DWORD share, void *sa, DW
 	(void)share; (void)sa; (void)tmpl;
 	char p[4096];
 	HANDLE t = pipe_open(name, access);
-	if (t) return t;
+	if (t) return pipe_flags(t, flags);
 	struct stat st;
 	bool existe = !win2lin_stat(name, p, sizeof p, &st);
 	return open_lin(p, existe ? &st : NULL, access, creation, flags);
@@ -167,6 +173,13 @@ W(HANDLE, CreateFileA, const char *name, DWORD access, DWORD share, void *sa, DW
 W(HANDLE, CreateFile2, const wchar16 *name, DWORD access, DWORD share, DWORD creation, void *ex) { (void)ex; return w_CreateFileW(name, access, share, 0, creation, 0, 0); }
 typedef struct { uintptr_t internal, high; uint32_t off, offh; HANDLE event; } Overlapped;
 DWORD WINAPI w_WaitForSingleObject(HANDLE h, DWORD ms);
+bool fd_is_pipe(int fd) { // tube anonyme, ou prise locale heritee d'un tube de ntdll
+	struct stat st;
+	int dom = 0;
+	socklen_t l = sizeof dom;
+	if (fstat(fd, &st)) return false;
+	return S_ISFIFO(st.st_mode) || (S_ISSOCK(st.st_mode) && !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &dom, &l) && dom == AF_UNIX);
+}
 static BOOL rw(HANDLE h, void *b, DWORD n, DWORD *done, Overlapped *ov, bool wr) {
 	int fd = handle_to_fd(h);
 	if (done) *done = 0;
@@ -174,6 +187,13 @@ static BOOL rw(HANDLE h, void *b, DWORD n, DWORD *done, Overlapped *ov, bool wr)
 	ssize_t r;
 	Obj *f = obj_get(h, H_FILE);
 	if (f && f->pipe) return pipe_rw(h, b, n, done, ov, wr);
+	if (!n && !wr && !ov && fd_is_pipe(fd)) { // lecture vide d'un tube (libuv) : attend des octets
+		struct pollfd p = {fd, POLLIN, 0};
+		int c = 0;
+		while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
+		if (p.revents & POLLHUP && (ioctl(fd, FIONREAD, &c) || !c)) { SETERR(109); return 0; }
+		return 1;
+	}
 	struct stat kind;
 	if (ov && !fstat(fd, &kind) && S_ISSOCK(kind.st_mode)) return net_rw(h, fd, b, n, done, ov, wr);
 	if (ov) {
@@ -194,7 +214,7 @@ static BOOL rw(HANDLE h, void *b, DWORD n, DWORD *done, Overlapped *ov, bool wr)
 		Obj *o = obj_get(h, H_FILE); // fichier associe a un port de completion
 		if (o && o->port && !((uintptr_t)ov->event & 1)) port_post(o->port, r, o->key, ov, 0);
 	}
-	if (!wr && !r && n) { struct stat st; if (!fstat(fd, &st) && S_ISFIFO(st.st_mode)) { SETERR(109); return 0; } }
+	if (!wr && !r && n && fd_is_pipe(fd)) { SETERR(109); return 0; }
 	return 1;
 }
 W(BOOL, ReadFile, HANDLE h, void *b, DWORD n, DWORD *done, Overlapped *ov) { return rw(h, b, n, done, ov, false); }
@@ -903,11 +923,13 @@ static uint32_t nt_of_win(uint32_t e) {
 	return 0xc0000001;
 }
 W(DWORD, RtlNtStatusToDosErrorNoTeb, uint32_t s) {
+	if ((s & 0x3fff0000) == 0x70000) return s & 0xffff; // erreur Windows dans un NTSTATUS (libuv)
 	for (size_t i = 0; i < sizeof nt_err / sizeof *nt_err; i++) if (nt_err[i].nt == s) return nt_err[i].win;
 	return win_of_nt(s);
 }
 W(DWORD, RtlNtStatusToDosError, uint32_t s) { return w_RtlNtStatusToDosErrorNoTeb(s); }
 static uint32_t nt_io(NtIo *io, uint32_t s, uintptr_t info) { if (io) { io->status = s; io->info = s ? 0 : info; } return s; }
+bool nt_special(HANDLE *h, uint32_t access, uint32_t opt, const NtObj *a, NtIo *io, uint32_t *status); // ntdll.c
 static uint32_t nt_last(NtIo *io) { return nt_io(io, nt_of_win(teb()->last_error), 0); }
 
 // Nom donne en UTF-16 sans zero final, seul ou relatif a un dossier ouvert -> chemin Linux. `lien` : un lien symbolique se trouve sur la route.
@@ -954,15 +976,8 @@ W(uint32_t, NtCreateFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, int
 	if (!h || !a || !a->name || disp > 5) return nt_io(io, 0xc000000d, 0);
 	char p[4096];
 	bool lien = false;
-	if (!a->root && a->name->len >= 18) { // \??\pipe\...
-		char *u = malloc(a->name->len * 2 + 1);
-		int k = u16_to_u8(a->name->s, a->name->len / 2, u, a->name->len * 2);
-		u[k < 0 ? 0 : k] = 0;
-		HANDLE t = NULL;
-		if (!strncasecmp(u, "\\??\\pipe\\", 9)) { u[1] = '\\'; u[2] = '.'; t = pipe_open(u, access); }
-		free(u);
-		if (t) { if (t == (HANDLE)-1) return nt_last(io); *h = t; return nt_io(io, 0, 1); }
-	}
+	uint32_t ns;
+	if (nt_special(h, access, opt, a, io, &ns)) return ns;
 	uint32_t s = nt_path(a->root, a->name->s, a->name->len / 2, p, sizeof p, &lien);
 	if (s) return nt_io(io, s, 0);
 	struct stat st;
@@ -991,8 +1006,11 @@ W(uint32_t, NtCreateFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, int
 }
 W(uint32_t, NtOpenFile, HANDLE *h, DWORD access, const NtObj *a, NtIo *io, DWORD share, DWORD opt) { return w_NtCreateFile(h, access, a, io, NULL, 0, share, 1, opt, NULL, 0); }
 
+static uint32_t access_bits(uint32_t a) { // droits generiques -> droits d'un fichier (libuv y lit le sens d'un tube)
+	return a & 0x0fffffff ? a & 0x0fffffff : (a & 0x90000000 ? 0x120089 : 0) | (a & 0x50000000 ? 0x120116 : 0);
+}
 W(uint32_t, NtQueryInformationFile, HANDLE h, NtIo *io, uint8_t *b, DWORD n, DWORD cls) {
-	static const struct { uint8_t cls, size; } sizes[] = {{4, 40}, {5, 24}, {6, 8}, {9, 8}, {14, 8}, {16, 4}, {34, 56}, {35, 8}};
+	static const struct { uint8_t cls, size; } sizes[] = {{4, 40}, {5, 24}, {6, 8}, {9, 8}, {14, 8}, {16, 4}, {34, 56}, {35, 8}, {18, 104}, {7, 4}, {8, 4}};
 	Obj *o = obj_get(h, H_FILE);
 	struct stat st;
 	size_t i = 0;
@@ -1006,6 +1024,29 @@ W(uint32_t, NtQueryInformationFile, HANDLE h, NtIo *io, uint8_t *b, DWORD n, DWO
 	case 5: if (!info_ex(h, 1, b, n)) return nt_last(io); break;
 	case 35: if (!info_ex(h, 9, b, n)) return nt_last(io); break;
 	case 6: memcpy(b, &st.st_ino, 8); break;
+	case 7: memset(b, 0, 4); break; // pas d'attributs etendus
+	case 8: m = access_bits(o->access); memcpy(b, &m, 4); break;
+	case 18: { // tout : base, tailles, numero, acces, position, mode, nom
+		uint8_t t[40];
+		int64_t al = st.st_blocks * 512, sz = S_ISDIR(st.st_mode) ? 0 : st.st_size, at = lseek(o->fd, 0, SEEK_CUR);
+		uint32_t links = st.st_nlink, mode = (o->flags & 0x40000000 ? 0 : 0x20), acc = access_bits(o->access);
+		memset(b, 0, 104);
+		if (info_ex(h, 0, t, sizeof t)) memcpy(b, t, 40);
+		memcpy(b + 40, &al, 8); memcpy(b + 48, &sz, 8); memcpy(b + 56, &links, 4);
+		b[60] = o->delete_on_close; b[61] = S_ISDIR(st.st_mode);
+		memcpy(b + 64, &st.st_ino, 8); memcpy(b + 76, &acc, 4);
+		if (at > 0) memcpy(b + 80, &at, 8);
+		memcpy(b + 88, &mode, 4);
+		char w[4200] = "C:\\";
+		if (o->data) lin2win(o->data, w, sizeof w);
+		wchar16 *u = malloc(2 * sizeof w);
+		uint32_t len = 2 * u8_to_u16(w + 2, -1, u, sizeof w), fit = len < n - 100 ? len : (n - 100) & ~1u;
+		memcpy(b + 96, &len, 4);
+		memcpy(b + 100, u, fit);
+		free(u);
+		io->status = fit < len ? 0x80000005 : 0; io->info = 100 + fit;
+		return io->status;
+	}
 	case 9: { // chemin sans la lettre du lecteur
 		if (!o->data) return nt_io(io, 0xc000000d, 0);
 		char w[4200];

@@ -5,6 +5,7 @@ S=$(realpath "$(dirname "$0")") ESSAIS=$S E3D=${E3D:+$(realpath "$E3D")}
 P=$(realpath "$1") E=$(realpath "${2:-$S/bin}")
 T=$(mktemp -d); trap 'rm -rf -- "$T"' EXIT; cd "$T" || exit 1
 export PASSERELLE_C="$T/c"
+export LANG=fr_FR.UTF-8; unset LC_ALL LC_MESSAGES # les sorties attendues sont en francais
 ok=0 ko=0
 # essai <nom> <code attendu> <motif attendu> -- commande
 # verif <nom> -- commande du systeme
@@ -77,10 +78,20 @@ pareil() {
 	if [ $r = 0 ] && cmp -s recu "$S/$1.attendu"; then ok=$((ok+1)); echo "ok   $2"; else ko=$((ko+1)); echo "RATE $2 (code $r)"; diff "$S/$1.attendu" recu | head -20; head -5 err; fi
 }
 pareil fond "fonctions de fond, shlwapi, WinRT, ecran, C, version"
+pareil ntsys "ntdll : tubes de Rust, ReadFileEx, fichier, volume, systeme"
+pareil afd "sondage AFD au port d'achevement (tokio, libuv)"
 pareil apc "APC, attentes alertables, routines d'achevement"
 pareil certs "certificats : recherche, noms, base64, WinVerifyTrust"
 pareil webasync "WinINet asynchrone"
 pareil invoke "bibliotheques de types : fonctions, Invoke, DispCallFunc, Disp*"
+[ ! -f "$E/ajouts.exe" ] || essai "fonctions ajoutees : kernel32, shlwapi, bcrypt AES, GDI, presse-papiers" 0 'ajouts : 0 faux' "$E/ajouts.exe"
+[ ! -f "$E/erreurs.exe" ] || essai "textes des erreurs, francais et anglais" 0 'erreurs : 0 faux' "$E/erreurs.exe"
+pareil langues "langue de l'utilisateur : francais comme sous Windows"
+if [ -f "$E/langues.exe" ]; then
+	for l in "en_US.UTF-8 nom=en-US" "C nom=en-US" "de_DE.UTF-8 date=Donnerstag," "ja_JP.UTF-8 lcid=0411" "pt_BR nom=pt-BR" "ru_RU.UTF-8 monnaie=1"; do
+		LANG=${l% *} essai "langue de l'utilisateur : LANG=${l% *}" 0 "${l#* }" "$E/langues.exe"
+	done
+fi
 [ -z "$RESEAU_EXTERNE" ] || pareil dns "DnsQuery MX, TXT, SRV (reseau externe)"
 # Paquets .msi, cabinets, msi.dll, services (essais/msi, construits par construire.sh)
 M=$E/msi; [ -f "$M/essai64.msi" ] || M=$S/bin/msi

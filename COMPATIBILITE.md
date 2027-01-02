@@ -132,18 +132,24 @@ Direct2D 1.1 : contexte de périphérique (aussi obtenu d'une cible de fenêtre 
 - `DnsQuery` : A, AAAA, NS, CNAME, PTR, MX, TXT, SRV, par le résolveur du système (`essais/dns.c`, lancé par `tous.sh` seulement avec `RESEAU_EXTERNE=1`).
 - `_spawn`, `_exec`, `start`, `cmd /k`, recherche dans le PATH. Écart : après `_exec`, Windows rend 0 au lanceur aussitôt ; ici le lanceur attend et transmet le code du nouveau programme.
 
+## CMake, Node (libuv) et programmes Rust (essais `ntsys.c`, `afd.c`, 64 et 32 bits, sorties identiques au vrai Windows)
+
+- `ntdll` : tubes anonymes de la bibliothèque standard de Rust (`NtCreateNamedPipeFile`), `NtQueryVolumeInformationFile`, `NtQueryInformationFile` (dont tout d'un coup), `NtQuerySystemInformation` (système, temps par processeur), `NtQueryInformationProcess`, `NtCancelIoFileEx`, sondage AFD de `NtDeviceIoControlFile` (tokio/mio, libuv). `NtQueryKey` refuse.
+- Logiciels officiels essayés en 64 bits sur le serveur de construction : CMake 4.5 (`cmake -G Ninja`, construction avec `cmd /c`, `ctest -j4`), ninja 1.13, `fd -x` et `-X`, `rg --pre`, bat en couleurs, uv (`--version`, `cache`, `python list --offline`, téléchargement HTTP local). Node lui-même n'est pas essayé.
+- Limites : un CMake lancé hors de `C:` ne voit pas son dossier `share` (le bac à sable ne montre que le dossier du programme) ; une demande AFD ne porte que sur un socket et son délai n'est pris en compte que s'il est nul.
+
 ## Appels asynchrones, fonctions de fond, certificats (essais `apc.c`, `fond.c`, `certs.c`, 64 et 32 bits, comparés au vrai Windows)
 
-- APC : `QueueUserAPC`, `NtQueueApcThread`, attentes alertables, `ReadFileEx`/`WriteFileEx` sur les fichiers (pas sur les tubes : erreur 50).
+- APC : `QueueUserAPC`, `NtQueueApcThread`, attentes alertables, `ReadFileEx`/`WriteFileEx` sur les fichiers et les tubes.
 - Fonctions les plus demandées par les programmes d'un PC (`outils/manques.py`, qui ne lit que les tables d'imports) : noyau, `shlwapi`, chaînes WinRT, `version`, écran. Sans matériel derrière, elles répondent comme un Windows qui n'en a pas : aucune imprimante, `RoActivateInstance` « classe non enregistrée », `SendInput` refusé (erreur 5), branchements de périphériques jamais annoncés.
-- Certificats : recherche dans un magasin, noms, base64 ; `WinVerifyTrust` ne vérifie aucune signature et n'en accepte donc aucune. Manque : l'ancienne CryptoAPI (chiffrement, clés), `CryptProtectData`, `CryptQueryObject`.
-- Autres manques fréquents vus par `manques.py` : GDI+, SSPI (`secur32`), `ncrypt`, `dbghelp` (symboles), fonctions `Nt*` de `ntdll`, presse-papiers OLE.
+- Certificats : recherche dans un magasin, noms, base64 ; `WinVerifyTrust` ne vérifie aucune signature et n'en accepte donc aucune. Manque : l'ancienne CryptoAPI (chiffrement, clés), `CryptProtectData` ; `CryptQueryObject` échoue.
+- Autres manques fréquents vus par `manques.py` : GDI+, SSPI (`secur32`), `ncrypt`, `dbghelp` (symboles), les autres fonctions `Nt*` de `ntdll`, presse-papiers OLE.
 
 ## COM, dossiers, registre, fils, langues (essais `com.c`, `dossiers.c`, `registre.c`, `pool.c`, `langue.c`, `wow.c`, `stock.c`, 64 et 32 bits, comparés au vrai Windows)
 
 - Sorties identiques, sauf pour les dossiers : ceux que le PC d'essai a redirigés, la casse de `C:\windows` et `PATHEXT`.
 - Un programme 32 bits voit un Windows 64 bits (WOW64) : `IsWow64Process`, `Program Files (x86)`, `SysWOW64`, `WOW6432Node`. Ses chemins `System32` mènent à `SysWOW64`, `Sysnative` au vrai `System32`, et `Wow64DisableWow64FsRedirection` coupe la redirection (`essais/redirection.c`). Le registre n'est pas concerné par ce changement.
-- Langues : tri, majuscules, `NormalizeString`, nombres, monnaies, dates et heures en fr-FR, en-US, en-GB, de-DE, es-ES, it-IT et invariante ; une autre langue reçoit l'anglais des États-Unis. Le tri n'est comparé qu'en fr-FR. La page de code ANSI est UTF-8.
+- Langues : tri, majuscules, `NormalizeString`, nombres, monnaies, dates et heures en fr-FR, en-US, en-GB, de-DE, es-ES, it-IT et invariante (pt-BR, nl-NL, pl-PL, ja-JP, zh-CN, ru-RU : voir plus bas) ; une autre langue reçoit l'anglais des États-Unis. Le tri n'est comparé qu'en fr-FR. La page de code ANSI est UTF-8.
 - Fichiers composés (`Stg*`) : écrits ici et relus par Windows, et l'inverse, à l'identique.
 - `IShellFolder` de base : un PIDL est ici un chemin, un programme qui lit ses octets ne s'y retrouvera pas.
 - Bibliothèques de types (`essais/invoke.c`) : fonctions, paramètres, constantes, `GetIDsOfNames`, `ITypeInfo::Invoke`, `DispCallFunc`, `DispGetParam`, `DispInvoke`, `CreateStdDispatch`. Écarts : les types d'une autre bibliothèque (`stdole2`) ne sont pas suivis ; pas d'enregistrements (`VT_RECORD`) ; une exception rend le code d'erreur sans reprendre le texte d'`IErrorInfo` ; `FindName`, `IsName`, `ITypeComp`, `CreateTypeLib` et `CreateDispTypeInfo` absents.
@@ -173,11 +179,18 @@ Sortie : `alsa-lib` (`default`, comme le bureau) pour `passerelle-gl` ; `passere
 - `msi.dll` : sessions, vues (SELECT, INSERT, UPDATE, DELETE), produits, installation. Une partie seulement est essayée (`essais/msiapi.c`, `essais/msi/ca.c`).
 - Services : API du gestionnaire, `sc`. Un service vit tant qu'un programme de la session tourne (sauf lancé par `sc start`, qui reste au premier plan) ; rien ne démarre tout seul. Tâches planifiées : `schtasks` les enregistre et les lance sur demande, jamais toutes seules ; pas d'interface COM `ITaskService`.
 
+## Messages d'erreur, langue, fonctions demandées par des logiciels réels (essais `erreurs.c`, `langues.c`, `ajouts.c`, 64 et 32 bits)
+
+- `FormatMessage` connaît environ 200 erreurs (Win32, sockets, WinINet, HRESULT courants), en anglais et en français selon la langue demandée. Les textes sont courts et ne sont pas mot pour mot ceux de Windows.
+- La langue de l'utilisateur vient de `LC_ALL`, `LC_MESSAGES` ou `LANG` (en-US sinon) : fr-FR, en-US, en-GB, de-DE, es-ES, it-IT, pt-BR, nl-NL, pl-PL, ja-JP, zh-CN, ru-RU. Les réglages des six dernières viennent de la documentation, pas d'un relevé sur Windows. Les boîtes « Ouvrir » et « Enregistrer » restent en français.
+- Ajouts : AES (ECB, CBC, GCM) et PBKDF2 dans `bcrypt`, `TaskDialogIndirect` (sans choix radio ni volet dépliable), `VerifyVersionInfo`, écran alternatif et `WriteConsoleOutput`, couleurs et chemins de `shlwapi` (`ColorAdjustLuma` à 2 unités près).
+- Sans équivalent, une fonction échoue au lieu de faire semblant : coffre d'identifiants (`Cred*`), signature de fichiers et PFX (`crypt32`), chaîne de certificats personnalisée, IME, thèmes, tactile, transactions du registre.
+
 ## Non pris en charge
 
 ARM, fenêtres .NET moderne (WinForms et WPF de .NET 5 et suivants), WPF, Direct3D 12, pilotes, anti-triche.
 
-`verdict=executable` de `--analyse` veut dire que toutes les fonctions importées existent, pas que le programme marchera : certaines sont simplifiées. Pour un installateur, l'analyse ne voit que l'installateur, pas le programme qu'il contient.
+`verdict=executable` de `--analyse` veut dire que toutes les fonctions importées existent, pas que le programme marchera : certaines sont simplifiées. Pour un installateur, l'analyse ne voit que l'installateur, pas le programme qu'il contient. Les fonctions absentes des DLL d'appoint (`d3d12`, `icuuc`, `authz`, `uxtheme`, `imm32`, `powrprof`, `dbghelp`, `wldap32`...) sont listées dans `manque` sans changer le verdict.
 
 ## Ce qu'un installateur voit
 

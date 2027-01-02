@@ -5,7 +5,7 @@
 Runs Windows programs on Linux as ordinary processes. It is an independent implementation, not based on Wine, and contains no Microsoft file.
 
 ```sh
-curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.3.0/passerelle-linux-x86_64.tar.gz
+curl -LO https://github.com/levraiberet/passerelle/releases/download/v0.4.0/passerelle-linux-x86_64.tar.gz
 tar xzf passerelle-linux-x86_64.tar.gz
 ./passerelle/passerelle program.exe arguments
 ```
@@ -17,7 +17,7 @@ tar xzf passerelle-linux-x86_64.tar.gz
 Test the Windows build of your project on a Linux runner:
 
 ```yaml
-- uses: levraiberet/passerelle@v0.3.0
+- uses: levraiberet/passerelle@v0.4.0
 - run: GOOS=windows go build -o app.exe . && ./app.exe --version
 ```
 
@@ -33,7 +33,7 @@ The image holds passerelle, its fonts and the certificate authorities, nothing e
 
 ## Why another one
 
-- **Small and self-contained.** Two static binaries of about 4 MB each (64-bit and 32-bit), no installation, no prefix to create, no server process. It runs on any x86-64 Linux, glibc or musl.
+- **Small and self-contained.** Two static binaries of 5 to 6 MB each (64-bit and 32-bit), no installation, no prefix to create, no server process. It runs on any x86-64 Linux, glibc or musl.
 - **Sandboxed by default.** A program sees its own folder, its `C:` drive and the files you pass to it. Your home directory, SSH keys and other processes are hidden with namespaces, and dangerous system calls are blocked with seccomp. No root needed.
 - **Checked against Windows.** On every commit, CI runs the same test programs, in 32 and 64 bits, on a real Windows and here, then compares the output line by line.
 
@@ -46,6 +46,8 @@ The program's machine code runs directly on the CPU. The Windows functions it ca
 | 7-Zip, SQLite, ripgrep, jq, curl | work |
 | Go programs, 64-bit and 32-bit | files, processes, HTTP and HTTPS work; MX, TXT and SRV lookups do not |
 | C++ programs built with Visual Studio | the runtime, exceptions and threads work |
+| CMake 4.5 with Ninja | configures, builds and runs `ctest -j4` on a small project |
+| Rust tools: fd, bat, uv | `fd -x`, `bat` in color and `uv` without Python work |
 | PuTTY | settings window and raw connections; SSH not tried |
 | NSIS 3.11 and Inno Setup 6.4 installers | install and uninstall |
 | WPF, WinForms on .NET 5+, Direct3D 12, drivers, anti-cheat | not supported |
@@ -64,8 +66,6 @@ echo ':exe:M::MZ::/usr/local/bin/passerelle:' | sudo tee /proc/sys/fs/binfmt_mis
 ```
 
 ## The sandbox
-
-This section describes the current source, which is newer than release 0.3.0.
 
 | | By default | To change it |
 |---|---|---|

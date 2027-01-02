@@ -7,7 +7,15 @@
 Module *modules, *exe_module;
 int mesure, nmissing;
 bool pe_analyse;
-char first_missing[256];
+char first_missing[256], first_optional[256];
+// DLL d'appoint (3D 12, ICU, habillage, annuaire, energie...) : leurs fonctions absentes sont essayees puis ignorees par
+// les programmes. Elles ne font pas dire qu'un programme ne marchera pas.
+static bool accessory(const char *dll) {
+	static const char *const a[] = {"d3d12", "icuuc", "icuin", "icu", "authz", "ncrypt", "wldap32", "uxtheme", "dwmapi", "imm32", "powrprof", "dbghelp", "sensapi", "wtsapi32", "cfgmgr32", "setupapi", "api-ms-win-core-winrt-error-l1-1-1"};
+	size_t l = strcspn(dll, ".");
+	for (size_t i = 0; i < sizeof a / sizeof *a; i++) if (strlen(a[i]) == l && !strncasecmp(dll, a[i], l)) return true;
+	return false;
+}
 PeFacts pe_facts;
 static int ntls;
 extern const WinFn __start_winfn[], __stop_winfn[];
@@ -40,7 +48,7 @@ void *builtin(const char *name) {
 	return NULL;
 }
 bool is_system_dll(const char *n) {
-	static const char *const sys[] = {"kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "comctl32", "comdlg32", "msvcrt", "ucrtbase", "ole32", "oleaut32", "shlwapi", "ws2_32", "wsock32", "version", "winmm", "bcrypt", "crypt32", "imm32", "uxtheme", "dwmapi", "psapi", "userenv", "iphlpapi", "secur32", "powrprof", "setupapi", "winspool", "shcore", "normaliz", "wldap32", "bcryptprimitives", "dbghelp", "rpcrt4", "netapi32", "mpr", "wininet", "winhttp", "mswsock", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d2d1", "dwrite", "wtsapi32", "msimg32", "riched20", "riched32", "msftedit", "shfolder", "dxgi", "opengl32", "ddraw", "dinput8", "xinput1_4", "xinput1_3", "xinput1_2", "xinput1_1", "xinput9_1_0", "dsound", "xaudio2_7", "xaudio2_8", "xaudio2_9", "xaudio2_9redist", "x3daudio1_7", "mmdevapi", "avrt", "mscoree", "windowscodecs", "combase", "dnsapi", "wintrust", "msi", "cabinet"};
+	static const char *const sys[] = {"kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "comctl32", "comdlg32", "msvcrt", "ucrtbase", "ole32", "oleaut32", "shlwapi", "ws2_32", "wsock32", "version", "winmm", "bcrypt", "crypt32", "imm32", "uxtheme", "dwmapi", "psapi", "userenv", "iphlpapi", "secur32", "powrprof", "setupapi", "winspool", "shcore", "normaliz", "wldap32", "bcryptprimitives", "dbghelp", "rpcrt4", "netapi32", "mpr", "wininet", "winhttp", "mswsock", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d2d1", "dwrite", "wtsapi32", "msimg32", "riched20", "riched32", "msftedit", "shfolder", "dxgi", "opengl32", "ddraw", "dinput8", "xinput1_4", "xinput1_3", "xinput1_2", "xinput1_1", "xinput9_1_0", "dsound", "xaudio2_7", "xaudio2_8", "xaudio2_9", "xaudio2_9redist", "x3daudio1_7", "mmdevapi", "avrt", "mscoree", "windowscodecs", "combase", "dnsapi", "wintrust", "msi", "cabinet", "cfgmgr32", "sensapi"};
 	if (!strncasecmp(n, "api-ms-", 7) || !strncasecmp(n, "ext-ms-", 7)) return true;
 	size_t l = strcspn(n, ".");
 	for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) if (strlen(sys[i]) == l && !strncasecmp(n, sys[i], l)) return true;
@@ -92,7 +100,9 @@ static void *stub(const char *dll, const char *name, int ord) {
 	}
 	uint8_t *t = page + used;
 	used += 24;
-	if (!nmissing++ && !*first_missing) snprintf(first_missing, sizeof first_missing, "%s", full);
+	nmissing++;
+	char *first = accessory(dll) ? first_optional : first_missing;
+	if (!*first) snprintf(first, sizeof first_missing, "%s", full);
 	char *s = strdup(full);
 	void *h = (void *)&missing;
 #ifdef __i386__
@@ -231,7 +241,7 @@ void *resolve(const char *dll, const char *name, int ordinal) {
 	void *f = builtin(name);
 	if (f) return f;
 	if (!strncmp(name, "_o_", 3) && (f = builtin(name + 3))) return f; // noms prives de la bibliotheque C universelle (cdecl)
-	if (!sys) { if (pe_analyse && !*first_missing) snprintf(first_missing, sizeof first_missing, "%s", dll); static char last[64]; if (!pe_analyse && strcmp(last, dll)) { snprintf(last, sizeof last, "%s", dll); fprintf(stderr, "passerelle : DLL introuvable : %s\n", dll); } }
+	if (!sys) { if (pe_analyse && !*first_missing && !accessory(dll)) snprintf(first_missing, sizeof first_missing, "%s", dll); static char last[64]; if (!pe_analyse && strcmp(last, dll)) { snprintf(last, sizeof last, "%s", dll); fprintf(stderr, "passerelle : DLL introuvable : %s\n", dll); } }
 	return stub(dll, name, ordinal);
 }
 

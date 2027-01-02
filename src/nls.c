@@ -5,6 +5,7 @@
 #include "vite.h"
 #include "langue.h"
 #include "nlstab.h"
+#include "nlsplus.h"
 #include <time.h>
 #include <ctype.h>
 #include <wctype.h>
@@ -21,25 +22,36 @@ static void u16_to_u8z(const wchar16 *w, char *b, size_t n) { // chaine entiere,
 }
 
 // --- langues --------------------------------------------------------------------------------------------------------------
-// idx : rang dans nlstab.h (fr-FR, en-US, en-GB, de-DE, es-ES, it-IT, invariante)
+// idx : rang dans nlstab.h (fr-FR, en-US, en-GB, de-DE, es-ES, it-IT, invariante) ; 7 a 12 : nlsplus.h (les autres reglages : en-US)
 static const struct { const char *name; uint16_t lcid; uint8_t idx; } locales[] = {
 	{"fr-FR", 0x40c, 0}, {"en-US", 0x409, 1}, {"en-GB", 0x809, 2}, {"de-DE", 0x407, 3}, {"es-ES", 0xc0a, 4}, {"it-IT", 0x410, 5}, {"", 0x7f, 6},
+	{"pt-BR", 0x416, 7}, {"nl-NL", 0x413, 8}, {"pl-PL", 0x415, 9}, {"ja-JP", 0x411, 10}, {"zh-CN", 0x804, 11}, {"ru-RU", 0x419, 12},
 	{"fr-CA", 0xc0c, 0}, {"fr-BE", 0x80c, 0}, {"fr-CH", 0x100c, 0}, {"en-AU", 0xc09, 2}, {"en-CA", 0x1009, 1}, {"en-IE", 0x1809, 2}, {"de-AT", 0xc07, 3}, {"de-CH", 0x807, 3}, {"es-MX", 0x80a, 4},
-	{"ja-JP", 0x411, 1}, {"zh-CN", 0x804, 1}, {"zh-TW", 0x404, 1}, {"ko-KR", 0x412, 1}, {"ru-RU", 0x419, 1}, {"pt-BR", 0x416, 1}, {"pt-PT", 0x816, 1}, {"nl-NL", 0x413, 1}, {"pl-PL", 0x415, 1},
+	{"zh-TW", 0x404, 1}, {"ko-KR", 0x412, 1}, {"pt-PT", 0x816, 7},
 	{"sv-SE", 0x41d, 1}, {"da-DK", 0x406, 1}, {"nb-NO", 0x414, 1}, {"fi-FI", 0x40b, 1}, {"cs-CZ", 0x405, 1}, {"hu-HU", 0x40e, 1}, {"el-GR", 0x408, 1}, {"tr-TR", 0x41f, 1}, {"he-IL", 0x40d, 1}, {"ar-SA", 0x401, 1}, {"uk-UA", 0x422, 1}};
 #define NL ((int)(sizeof locales / sizeof *locales))
-static __thread uint32_t thread_lcid = 0x40c;
+static __thread uint32_t thread_lcid; // 0 : celle de l'utilisateur
+static int user_row(void) {
+	static int r = -1;
+	if (r < 0) {
+		const char *n = langue_systeme();
+		int i = 0;
+		while (i < NL && strcmp(locales[i].name, n)) i++;
+		r = i < NL ? i : 1;
+	}
+	return r;
+}
+uint16_t nls_user_lcid(void) { return locales[user_row()].lcid; }
 static int by_lcid(uint32_t l) { // rang dans locales ; -1 : inconnu
 	l &= 0xfffff;
-	if (!l || l == 0x400 || l == 0x800) return 0;
-	if (l == 0xc00 || l == 0x1000) return 0;
+	if (!l || l == 0x400 || l == 0x800 || l == 0xc00 || l == 0x1000) return user_row();
 	for (int i = 0; i < NL; i++) if (locales[i].lcid == (l & 0xffff)) return i;
 	for (int i = 0; i < NL; i++) if ((locales[i].lcid & 0x3ff) == (l & 0x3ff)) return i;
 	return -1;
 }
 // Nom de langue : NULL (utilisateur), « !x-sys-default-locale », « » (invariante), « fr », « fr-FR »...
 static int by_name(const wchar16 *w) {
-	if (!w || w[0] == '!') return 0;
+	if (!w || w[0] == '!') return user_row();
 	char n[86];
 	int k = 0;
 	for (; w[k] && k < 85; k++) { if (w[k] > 127) return -1; n[k] = w[k] == '_' ? '-' : w[k]; }
@@ -58,6 +70,10 @@ static const Langue *lang(int idx) {
 	return idx == 6 ? &langue_c : langue_trouver(locales[idx].name, c, sizeof c);
 }
 static const char *raw(int idx, unsigned type) {
+	if (idx >= 7) {
+		for (size_t i = 0; i < sizeof uplus / sizeof *uplus; i++) if (uplus[i].type == type) return uplus[i].v[idx - 7];
+		idx = 1;
+	}
 	for (size_t i = 0; i < sizeof uinfo / sizeof *uinfo; i++) if (uinfo[i].type == type) return uinfo[i].v[idx];
 	return NULL;
 }
@@ -68,8 +84,10 @@ static const char *info(int idx, unsigned type) {
 	if (type >= 0x38 && type <= 0x43) return l->mois[12 + type - 0x38];
 	if (type >= 0x44 && type <= 0x4f) return l->mois[type - 0x44];
 	if (type >= 0x61 && type <= 0x66) { // jours tres courts, du mardi au dimanche (le lundi est releve)
-		static const char *const d[7][6] = {{"ma", "me", "je", "ve", "sa", "di"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"},
-			{"Di", "Mi", "Do", "Fr", "Sa", "So"}, {"M", "X", "J", "V", "S", "D"}, {"ma", "me", "gi", "ve", "sa", "do"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"}};
+		static const char *const d[13][6] = {{"ma", "me", "je", "ve", "sa", "di"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"},
+			{"Di", "Mi", "Do", "Fr", "Sa", "So"}, {"M", "X", "J", "V", "S", "D"}, {"ma", "me", "gi", "ve", "sa", "do"}, {"Tu", "We", "Th", "Fr", "Sa", "Su"},
+			{"ter", "qua", "qui", "sex", "sáb", "dom"}, {"di", "wo", "do", "vr", "za", "zo"}, {"wt", "śr", "cz", "pt", "so", "ni"},
+			{"火", "水", "木", "金", "土", "日"}, {"二", "三", "四", "五", "六", "日"}, {"вт", "ср", "чт", "пт", "сб", "вс"}};
 		return d[idx][type - 0x61];
 	}
 	if (type == 0x100f) return "";
@@ -113,19 +131,21 @@ W(int, GetLocaleInfoA, DWORD loc, DWORD type, char *b, int n) {
 	b[need - 1] = 0;
 	return need;
 }
-W(DWORD, GetUserDefaultLCID, void) { return 0x40c; }
-W(DWORD, GetSystemDefaultLCID, void) { return 0x40c; }
-W(DWORD, GetThreadLocale, void) { return thread_lcid; }
+W(DWORD, GetUserDefaultLCID, void) { return nls_user_lcid(); }
+W(DWORD, GetSystemDefaultLCID, void) { return nls_user_lcid(); }
+W(DWORD, GetThreadLocale, void) { return thread_lcid ? thread_lcid : nls_user_lcid(); }
 W(BOOL, SetThreadLocale, DWORD l) { if (by_lcid(l) < 0) FAIL(87); thread_lcid = l & 0xffff; return 1; }
-W(uint16_t, GetUserDefaultLangID, void) { return 0x40c; }
-W(uint16_t, GetSystemDefaultLangID, void) { return 0x40c; }
-W(uint16_t, GetUserDefaultUILanguage, void) { return 0x40c; }
-W(uint16_t, GetSystemDefaultUILanguage, void) { return 0x40c; }
-W(uint16_t, GetThreadUILanguage, void) { return 0x40c; }
-W(uint16_t, SetThreadUILanguage, uint16_t l) { return l ? l : 0x40c; }
+W(uint16_t, GetUserDefaultLangID, void) { return nls_user_lcid(); }
+W(uint16_t, GetSystemDefaultLangID, void) { return nls_user_lcid(); }
+W(uint16_t, GetUserDefaultUILanguage, void) { return nls_user_lcid(); }
+W(uint16_t, GetSystemDefaultUILanguage, void) { return nls_user_lcid(); }
+W(uint16_t, GetThreadUILanguage, void) { return nls_user_lcid(); }
+W(uint16_t, SetThreadUILanguage, uint16_t l) { return l ? l : nls_user_lcid(); }
 // Liste des langues de l'interface : "fr-FR" (ou "040C" en numero), terminee par deux zeros.
 static BOOL ui_languages(DWORD flags, DWORD *count, wchar16 *b, DWORD *size) {
-	const char *s = flags & 4 ? "040C" : "fr-FR";
+	char num[8];
+	snprintf(num, sizeof num, "%04X", nls_user_lcid());
+	const char *s = flags & 4 ? num : locales[user_row()].name;
 	DWORD need = strlen(s) + 2;
 	if (count) *count = 1;
 	if (!size) return 0;
@@ -142,8 +162,13 @@ W(BOOL, SetThreadPreferredUILanguages, DWORD f, const wchar16 *l, DWORD *n) { if
 W(BOOL, SetProcessPreferredUILanguages, DWORD f, const wchar16 *l, DWORD *n) { if (n) *n = 1; return 1; }
 W(BOOL, IsValidLocale, DWORD l, DWORD f) { return by_lcid(l) >= 0; }
 W(BOOL, IsValidLocaleName, const wchar16 *n) { return !n ? 0 : by_name(n) >= 0; }
-W(int, GetUserDefaultLocaleName, wchar16 *b, int n) { return out8("fr-FR", b, n); }
+W(int, GetUserDefaultLocaleName, wchar16 *b, int n) { return out8(locales[user_row()].name, b, n); }
 ALIAS(GetSystemDefaultLocaleName, w_GetUserDefaultLocaleName)
+void nls_registre(void (*def)(const char *, const char *, const char *)) {
+	static const struct { const char *nom; unsigned type; } v[] = {{"sDecimal", 0xe}, {"sThousand", 0xf}, {"sList", 0xc}, {"sShortDate", 0x1f}, {"sTimeFormat", 0x1003}};
+	def("HKCU\\Control Panel\\International", "LocaleName", locales[user_row()].name);
+	for (size_t i = 0; i < sizeof v / sizeof *v; i++) def("HKCU\\Control Panel\\International", v[i].nom, info(data(user_row()), v[i].type));
+}
 W(int, LCIDToLocaleName, DWORD l, wchar16 *b, int n, DWORD f) { int r = by_lcid(l); if (r < 0) FAIL(87); return out8(locales[r].name, b, n); }
 W(DWORD, LocaleNameToLCID, const wchar16 *n, DWORD f) {
 	int r = by_name(n);
@@ -188,7 +213,7 @@ static int tokens(const char *f, const char *fields, Tok *k, int max) {
 	}
 	return n;
 }
-static const char *const eras[] = {"ap. J.-C.", "A.D.", "A.D.", "n. Chr.", "d. C.", "d.C.", "A.D."};
+static const char *const eras[] = {"ap. J.-C.", "A.D.", "A.D.", "n. Chr.", "d. C.", "d.C.", "A.D.", "d.C.", "n.Chr.", "n.e.", "西暦", "公元", "н. э."};
 static void date_text(Text *o, int idx, const SysTime *s, int dow, const char *fmt) {
 	const Langue *l = lang(idx);
 	Tok k[64];

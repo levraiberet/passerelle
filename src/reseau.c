@@ -176,7 +176,8 @@ static int do_connect(Sock s, const void *a, int n) {
 	if (!sel) aio_unlock();
 	else sel->connecting = true, sel->armed |= sel->mask & (16 | 2);
 	int r = connect(fd, (void *)&x, l), e = errno;
-	if (sel) { aio_poke(); aio_unlock(); }
+	if (sel) aio_unlock();
+	aio_poke(); // sondages AFD poses avant connect
 	errno = e;
 	return ck(r);
 }
@@ -530,7 +531,8 @@ W(int, WSAIoctl, Sock s, DWORD code, void *in, DWORD ni, void *out, DWORD no, DW
 		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, 4);
 		if (on && idle) setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, 4);
 		if (on && each) setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &each, 4);
-	} else if (code != 0x9800000c) { SETERR(10045); return -1; } // SIO_UDP_CONNRESET : rien a faire ici
+	} else if ((code == 0x48000022 || code == 0x4800001d) && no >= sizeof(Sock)) memcpy(out, &s, n = sizeof s); // SIO_BASE_HANDLE : pas de couche intermediaire
+	else if (code != 0x9800000c) { SETERR(10045); return -1; } // SIO_UDP_CONNRESET : rien a faire ici
 	if (ret) *ret = n;
 	if (ov) { uint32_t got = 0; Op *op = aio_op((HANDLE)s, fd, ov, POLLOUT, now_step); aio_start(op, &got); }
 	return 0;

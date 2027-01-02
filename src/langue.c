@@ -1,5 +1,6 @@
 // Donnees des langues (relevees sur Windows avec strftime et localeconv) et mise en forme des dates.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
@@ -28,13 +29,58 @@ static const Langue italien = {',', ".", '.', "€", "EUR", "-", 2, {2, 0, 1, 0,
 	{"gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic", "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"},
 	"", "", "%d/%m/%Y", "%A %#d %B %Y", "%H:%M:%S"};
 
-// « fr-FR », « fr_FR », « fr », « French_France.1252 », « french », « .UTF-8 », « » (la langue du systeme : francais)
+// Langues ajoutees (reglages connus de Windows) : portugais du Bresil, neerlandais, polonais, japonais, chinois, russe
+static const Langue portugais = {',', ".", '.', "R$", "BRL", "-", 2, {2, 1, 1, 1, 1, 1, 1},
+	{"dom", "seg", "ter", "qua", "qui", "sex", "sáb", "domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"},
+	{"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez", "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"},
+	"", "", "%d/%m/%Y", "%A, %#d de %B de %Y", "%H:%M:%S"};
+static const Langue neerlandais = {',', ".", '.', "€", "EUR", "-", 2, {2, 1, 1, 1, 1, 2, 2},
+	{"zo", "ma", "di", "wo", "do", "vr", "za", "zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"},
+	{"jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec", "januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"},
+	"", "", "%#d-%#m-%Y", "%A %#d %B %Y", "%H:%M:%S"};
+static const Langue polonais = {',', " ", 0x00a0, "zł", "PLN", "-", 2, {2, 0, 1, 0, 1, 1, 1},
+	{"niedz.", "pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"},
+	{"sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru", "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"},
+	"", "", "%d.%m.%Y", "%A, %#d %B %Y", "%H:%M:%S"};
+static const Langue japonais = {'.', ",", ',', "¥", "JPY", "-", 0, {0, 1, 0, 1, 0, 1, 1},
+	{"日", "月", "火", "水", "木", "金", "土", "日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"},
+	{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"},
+	"午前", "午後", "%Y/%m/%d", "%Y年%#m月%#d日", "%#H:%M:%S"};
+static const Langue chinois = {'.', ",", ',', "¥", "CNY", "-", 2, {2, 1, 0, 1, 0, 4, 4},
+	{"周日", "周一", "周二", "周三", "周四", "周五", "周六", "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"},
+	{"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月", "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"},
+	"上午", "下午", "%Y/%#m/%#d", "%Y年%#m月%#d日", "%#H:%M:%S"};
+static const Langue russe = {',', " ", 0x00a0, "₽", "RUB", "-", 2, {2, 0, 1, 0, 1, 1, 1},
+	{"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"},
+	{"янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"},
+	"", "", "%d.%m.%Y", "%#d %B %Y г.", "%#H:%M:%S"};
+
+// Langue de l'utilisateur, « xx-YY », d'apres LC_ALL, LC_MESSAGES ou LANG ; en-US sinon.
+const char *langue_systeme(void) {
+	static char nom[8];
+	if (*nom) return nom;
+	const char *s = NULL;
+	static const char *const vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+	for (int i = 0; i < 3 && (!s || !*s); i++) s = getenv(vars[i]);
+	char r[8] = "en-US";
+	if (s && isalpha((uint8_t)s[0]) && isalpha((uint8_t)s[1]) && (!s[2] || s[2] == '.' || s[2] == '@' || s[2] == '_' || s[2] == '-')) {
+		static const char *const connues[] = {"fr-FR", "en-US", "de-DE", "es-ES", "it-IT", "pt-BR", "nl-NL", "pl-PL", "ja-JP", "zh-CN", "ru-RU", "en-GB"};
+		for (size_t i = 0; i < sizeof connues / sizeof *connues; i++) if (!strncasecmp(s, connues[i], 2)) { memcpy(r, connues[i], 6); break; }
+		if ((s[2] == '_' || s[2] == '-') && isalpha((uint8_t)s[3]) && isalpha((uint8_t)s[4]) && (!strncmp(r, "en", 2) ? !strncasecmp(s + 3, "GB", 2) : false)) memcpy(r, "en-GB", 6);
+	}
+	memcpy(nom, r, sizeof r);
+	return nom;
+}
+
+// « fr-FR », « fr_FR », « fr », « French_France.1252 », « french », « .UTF-8 », « » (la langue de l'utilisateur)
 const Langue *langue_trouver(const char *nom, char *canon, size_t n) {
 	static const struct { const char *code, *mot, *long_; const Langue *l; } t[] = {
 		{"fr", "french", "French_France", &francais}, {"en", "english", "English_United States", &americain}, {"en", "american", "English_United States", &americain},
-		{"de", "german", "German_Germany", &allemand}, {"es", "spanish", "Spanish_Spain", &espagnol}, {"it", "italian", "Italian_Italy", &italien}};
+		{"de", "german", "German_Germany", &allemand}, {"es", "spanish", "Spanish_Spain", &espagnol}, {"it", "italian", "Italian_Italy", &italien},
+		{"pt", "portuguese", "Portuguese_Brazil", &portugais}, {"nl", "dutch", "Dutch_Netherlands", &neerlandais}, {"pl", "polish", "Polish_Poland", &polonais},
+		{"ja", "japanese", "Japanese_Japan", &japonais}, {"zh", "chinese", "Chinese_China", &chinois}, {"ru", "russian", "Russian_Russia", &russe}};
 	// langues acceptees mais sans donnees : elles se comportent comme « C »
-	static const char *const autres = " ja zh ko pt ru nl pl sv da nb nn fi cs sk hu el tr he ar th uk ro bg hr sl et lv lt id vi ca eu gl is ga ";
+	static const char *const autres = " ko sv da nb nn fi cs sk hu el tr he ar th uk ro bg hr sl et lv lt id vi ca eu gl is ga ";
 	char base[64];
 	const char *point = strchr(nom, '.');
 	size_t k = point ? (size_t)(point - nom) : strlen(nom);
@@ -44,9 +90,14 @@ const Langue *langue_trouver(const char *nom, char *canon, size_t n) {
 	bool utf8 = point && (!strcasecmp(point, ".utf-8") || !strcasecmp(point, ".utf8"));
 	if (!strcmp(nom, "C")) { snprintf(canon, n, "C"); return &langue_c; }
 	if (!*base) { // la langue du systeme
-		if (!point || utf8) snprintf(canon, n, "French_France.utf8");
-		else snprintf(canon, n, "French_France.%s", isdigit((uint8_t)point[1]) ? point + 1 : "1252");
-		return &francais;
+		const char *u = langue_systeme();
+		const Langue *l = &francais;
+		const char *long_ = "French_France";
+		for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (!strncmp(u, t[i].code, 2)) { l = t[i].l; long_ = t[i].long_; break; }
+		if (!strcmp(u, "en-GB")) l = &britannique, long_ = "English_United Kingdom";
+		if (!point || utf8) snprintf(canon, n, "%s.utf8", long_);
+		else snprintf(canon, n, "%s.%s", long_, isdigit((uint8_t)point[1]) ? point + 1 : "1252");
+		return l;
 	}
 	if (strlen(base) == 2 || (strlen(base) == 5 && (base[2] == '-' || base[2] == '_'))) {
 		const char *pays = base[2] ? base + 3 : "";

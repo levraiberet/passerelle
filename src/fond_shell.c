@@ -188,6 +188,8 @@ W(int, SHCreateDirectoryExW, HANDLE hwnd, const wchar16 *path, void *sa) { // sh
 		if (!c) return 0;
 	}
 }
+W(int, SHCreateDirectory, HANDLE h, const wchar16 *path) { return w_SHCreateDirectoryExW(h, path, NULL); }
+EXPORT("shell32#165", w_SHCreateDirectory)
 
 // --- chaines WinRT (combase) : les seules choses de WinRT offertes ; aucune classe n'existe --------------
 typedef struct { uint32_t flags, len; const wchar16 *p; _Atomic int refs; } Hs; // tient dans un HSTRING_HEADER

@@ -101,7 +101,7 @@ void noyau_init(int argc, char **argv) {
 		size_t n = strcspn(*e, "=");
 		if (n >= sizeof k || !(*e)[n]) continue;
 		memcpy(k, *e, n); k[n] = 0;
-		if (strcmp(k, "PATH") && strcmp(k, "HOME") && strcmp(k, "TMP") && strcmp(k, "TEMP")) env_set(k, *e + n + 1);
+		if (strcmp(k, "PATH") && strcmp(k, "HOME") && strcmp(k, "TMP") && strcmp(k, "TEMP") && strcmp(k, "PWD") && strcmp(k, "OLDPWD")) env_set(k, *e + n + 1);
 	}
 	static const char *const vars[][2] = {{"SystemDrive", "C:"}, {"SystemRoot", "C:\\Windows"}, {"windir", "C:\\Windows"}, {"USERNAME", "beret"}, {"USERPROFILE", "C:\\Users\\beret"}, {"HOMEDRIVE", "C:"}, {"HOMEPATH", "\\Users\\beret"}, {"HOME", "C:\\Users\\beret"},
 		{"APPDATA", "C:\\Users\\beret\\AppData\\Roaming"}, {"LOCALAPPDATA", "C:\\Users\\beret\\AppData\\Local"}, {"TEMP", "C:\\Users\\beret\\AppData\\Local\\Temp"}, {"TMP", "C:\\Users\\beret\\AppData\\Local\\Temp"}, {"ProgramFiles", "C:\\Program Files"}, {"ProgramData", "C:\\ProgramData"},
@@ -721,8 +721,6 @@ ALIAS(GetVersionExA, w_GetVersionExW)
 W(DWORD, GetVersion, void) { return 10 | 19045u << 16; }
 W(long, RtlGetVersion, uint32_t *v) { w_GetVersionExW(v); return 0; }
 W(void, RtlGetNtVersionNumbers, DWORD *a, DWORD *b, DWORD *c) { if (a) *a = 10; if (b) *b = 0; if (c) *c = 0xf0000000 | 19045; }
-W(BOOL, VerifyVersionInfoW, void *a, DWORD b, uint64_t c) { (void)a; (void)b; (void)c; return 1; }
-W(uint64_t, VerSetConditionMask, uint64_t m, DWORD t, uint8_t c) { (void)t; (void)c; return m | 1; }
 W(BOOL, IsWow64Process, HANDLE h, BOOL *b) { (void)h; *b = sizeof(void *) == 4; return 1; }
 W(BOOL, IsWow64Process2, HANDLE h, uint16_t *p, uint16_t *n) { (void)h; *p = sizeof(void *) == 4 ? 0x14c : 0; if (n) *n = 0x8664; return 1; }
 // Redirection des fichiers (texte.c) : les programmes 32 bits seulement ; 64 bits : refus, comme Windows.
@@ -767,21 +765,24 @@ W(DWORD, RtlGetLastWin32Error, void) { return teb()->last_error; }
 W(DWORD, SetErrorMode, DWORD m) { (void)m; return 0; }
 W(DWORD, GetErrorMode, void) { return 0; }
 W(BOOL, SetThreadErrorMode, DWORD m, DWORD *o) { (void)m; if (o) *o = 0; return 1; }
-static const char *error_text(uint32_t e) {
-	static const struct { uint32_t e; const char *s; } t[] = {{0, "Operation reussie."}, {2, "Le fichier specifie est introuvable."}, {3, "Le chemin specifie est introuvable."}, {5, "Acces refuse."}, {6, "Descripteur non valide."}, {8, "Memoire insuffisante."}, {32, "Le fichier est utilise par un autre processus."}, {87, "Parametre incorrect."}, {112, "Espace insuffisant sur le disque."}, {183, "Un fichier existe deja."}};
-	for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (t[i].e == e) return t[i].s;
-	return NULL;
-}
-static void message_of(uint32_t id, char *m, size_t n) {
-	const char *s = error_text(id);
-	if (s) snprintf(m, n, "%s\r\n", s);
-	else snprintf(m, n, "Erreur %u.\r\n", id);
+WINAPI uint16_t w_GetUserDefaultLangID(void);
+const char *texte_erreur(uint32_t code, uint32_t lang); // erreurs.c
+// Texte d'une erreur, fin de ligne comprise (FORMAT_MESSAGE_MAX_WIDTH_MASK : une espace a la place) ; %1 : premier argument.
+static void message_of(DWORD flags, uint32_t id, uint32_t lang, const void *args, bool wide, char *m, size_t n) {
+	const char *s = texte_erreur(id, lang), *fin = (flags & 0xff) == 0xff ? " " : "\r\n";
+	if (!s) { snprintf(m, n, (lang & 0x3ff) == 0x0c || (!(lang & 0x3ff) && (w_GetUserDefaultLangID() & 0x3ff) == 0x0c) ? "Erreur %u.%s" : "Error %u.%s", id, fin); return; }
+	const char *p = strstr(s, "%1");
+	if (p && !(flags & 0x200) && args) {
+		const void *a = flags & 0x2000 ? *(const void *const *)args : **(const void *const *const *)args;
+		char *u = a && wide ? u8dup(a) : NULL;
+		snprintf(m, n, "%.*s%s%s%s", (int)(p - s), s, u ? u : a ? (const char *)a : "", p + 2, fin);
+		free(u);
+	} else snprintf(m, n, "%s%s", s, fin);
 }
 W(DWORD, FormatMessageW, DWORD flags, const void *src, DWORD id, DWORD lang, wchar16 *b, DWORD n, void *args) {
-	(void)lang; (void)args;
-	char m[512];
+	char m[1024];
 	if (flags & 0x400) { char *s = u8dup(src); snprintf(m, sizeof m, "%s", s); free(s); }
-	else message_of(id, m, sizeof m);
+	else message_of(flags, id, lang, args, true, m, sizeof m);
 	int l = u8_to_u16(m, -1, NULL, 0);
 	if (flags & 0x100) {
 		wchar16 *p = heap_alloc((l + 1) * 2 + n * 2, true);
@@ -794,10 +795,9 @@ W(DWORD, FormatMessageW, DWORD flags, const void *src, DWORD id, DWORD lang, wch
 	return l;
 }
 W(DWORD, FormatMessageA, DWORD flags, const void *src, DWORD id, DWORD lang, char *b, DWORD n, void *args) {
-	(void)lang; (void)args;
-	char m[512];
+	char m[1024];
 	if (flags & 0x400) snprintf(m, sizeof m, "%s", (const char *)src);
-	else message_of(id, m, sizeof m);
+	else message_of(flags, id, lang, args, false, m, sizeof m);
 	size_t l = strlen(m);
 	if (flags & 0x100) { char *p = heap_alloc(l + 1 + n, true); strcpy(p, m); *(char **)b = p; }
 	else { if (l >= n) { SETERR(122); return 0; } strcpy(b, m); }

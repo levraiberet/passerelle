@@ -286,6 +286,12 @@ static const Lieu lieux[] = {
 	{0x407, 94, "de-DE", "DE", "DEU", "Germany", "51.1", "10.4", 276},
 	{0xc0a, 217, "es-ES", "ES", "ESP", "Spain", "39.9", "-3.1", 724},
 	{0x410, 118, "it-IT", "IT", "ITA", "Italy", "42.8", "12.58", 380},
+	{0x416, 32, "pt-BR", "BR", "BRA", "Brazil", "-10.8", "-53.1", 76},
+	{0x413, 176, "nl-NL", "NL", "NLD", "Netherlands", "52.1", "5.3", 528},
+	{0x415, 191, "pl-PL", "PL", "POL", "Poland", "52.1", "19.4", 616},
+	{0x411, 122, "ja-JP", "JP", "JPN", "Japan", "36.3", "138.4", 392},
+	{0x804, 45, "zh-CN", "CN", "CHN", "China", "36.5", "103.6", 156},
+	{0x419, 203, "ru-RU", "RU", "RUS", "Russia", "61.5", "99", 643},
 };
 #define NLIEUX (sizeof lieux / sizeof *lieux)
 static const Lieu *lieu_courant(void) {
@@ -340,8 +346,8 @@ W(int, ResolveLocaleName, const wchar16 *name, wchar16 *out, int cap) {
 	if (name) u16_to_u8(name, -1, b, sizeof b - 1);
 	if (!name) r = lieu_courant()->nom;
 	for (size_t i = 0; i < NLIEUX && !r; i++) if (!strcasecmp(b, lieux[i].nom)) r = lieux[i].nom;
-	static const char *const neutre[][2] = {{"fr", "fr-FR"}, {"en", "en-US"}, {"de", "de-DE"}, {"es", "es-ES"}, {"it", "it-IT"}};
-	for (size_t i = 0; i < 5 && !r; i++) if (!strncasecmp(b, neutre[i][0], 2) && (!b[2] || b[2] == '-')) r = neutre[i][1];
+	static const char *const neutre[][2] = {{"fr", "fr-FR"}, {"en", "en-US"}, {"de", "de-DE"}, {"es", "es-ES"}, {"it", "it-IT"}, {"pt", "pt-BR"}, {"nl", "nl-NL"}, {"pl", "pl-PL"}, {"ja", "ja-JP"}, {"zh", "zh-CN"}, {"ru", "ru-RU"}};
+	for (size_t i = 0; i < 11 && !r; i++) if (!strncasecmp(b, neutre[i][0], 2) && (!b[2] || b[2] == '-')) r = neutre[i][1];
 	if (!r) r = ""; // inconnue (et l'invariante)
 	int n = strlen(r) + 1;
 	if (!cap) return n;

@@ -223,6 +223,9 @@ W(long, BCryptHash, void *alg, const uint8_t *secret, DWORD sn, const void *in, 
 W(long, BCryptGetProperty, void *obj, const wchar16 *name, uint8_t *out, DWORD cap, DWORD *got, DWORD f) {
 	(void)f;
 	char *p = u8dup(name);
+	extern bool aes_is(const void *);
+	extern long aes_property(const void *, const char *, uint8_t *, DWORD, DWORD *);
+	if (aes_is(obj)) { long r = aes_property(obj, p, out, cap, got); free(p); return r; }
 	int a = alg_of(obj, NULL);
 	if (!a && obj) a = ((Hash *)obj)->alg;
 	uint32_t v = 0;

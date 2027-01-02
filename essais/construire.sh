@@ -15,7 +15,9 @@ $G -O2 -static -D_WIN32_WINNT=0x0A00 -o $B/web.exe web.c -lwinhttp && $G -O2 -st
 $R fond.rc -O coff -o $B/fond.res && $G -O2 -static -o $B/fond.exe fond.c $B/fond.res -lversion -lshlwapi -lole32 -lwinspool -lgdi32 -luserenv -lruntimeobject && rm $B/fond.res
 $G -O2 -static -o $B/apc.exe apc.c -lws2_32 && $G -O2 -static -o $B/certs.exe certs.c -lcrypt32 -lwintrust && $G -O2 -static -o $B/dns.exe dns.c -ldnsapi -lws2_32 && $G -O2 -static -o $B/redirection.exe redirection.c
 $R $([ "$X" = i686-w64-mingw32 ] && echo -DBITS32) -I . invoke.rc -O coff -o $B/invoke.res && $G -O2 -static -o $B/invoke.exe invoke.c $B/invoke.res -loleaut32 -lole32 -luuid && rm $B/invoke.res
+$G -O2 -static -o $B/ntsys.exe ntsys.c && $G -O2 -static -o $B/afd.exe afd.c -lws2_32
 $G -O2 -static -o $B/delphi.exe delphi.c -lgdi32
+$G -O2 -static -o $B/ajouts.exe ajouts.c -lbcrypt -lshlwapi -lcomctl32 -lgdi32 -ladvapi32 && $G -O2 -static -o $B/erreurs.exe erreurs.c && $G -O2 -static -o $B/langues.exe langues.c
 $G -O2 -static -o $B/attente.exe attente.c && $G -O2 -static -o $B/fuite.exe fuite.c && $G -O2 -static -o $B/perce.exe perce.c
 $G -O2 -static -o $B/fils2.exe fils2.c -lpsapi && $G -O2 -static -o $B/vitesse.exe vitesse.c
 $G -O2 -static -o $B/ntfichiers.exe ntfichiers.c && $G -O2 -static -o $B/chemins.exe chemins.c

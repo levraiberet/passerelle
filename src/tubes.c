@@ -100,13 +100,28 @@ static HANDLE create(const char *name, DWORD open_mode, DWORD pipe_mode, DWORD m
 	if (fd < 0) { if (p->lock >= 0) close(p->lock); free(p); SETERR(8); return (HANDLE)-1; }
 	flock(p->lock, LOCK_SH);
 	set_state(p, '1', false);
-	return wrap_pipe(fd, p);
+	HANDLE t = wrap_pipe(fd, p);
+	obj_get(t, H_FILE)->flags |= open_mode & 0x40000000;
+	return t;
 }
 W(HANDLE, CreateNamedPipeA, const char *n, DWORD open_mode, DWORD pipe_mode, DWORD max, DWORD out_size, DWORD in_size, DWORD ms, void *sa) { return create(n, open_mode, pipe_mode, max, out_size, in_size); }
 W(HANDLE, CreateNamedPipeW, const wchar16 *n, DWORD open_mode, DWORD pipe_mode, DWORD max, DWORD out_size, DWORD in_size, DWORD ms, void *sa) {
 	char *s = u8dup(n);
 	HANDLE h = create(s, open_mode, pipe_mode, max, out_size, in_size);
 	free(s);
+	return h;
+}
+// Tube anonyme de ntdll : une paire de prises, sans fichier.
+HANDLE pipe_wrap_anon(int fd) {
+	Pipe *p = calloc(1, sizeof *p);
+	p->mode = 3; p->lock = -1; p->max = 1; p->connected = true;
+	return wrap_pipe(fd, p);
+}
+HANDLE pipe_anon(void) {
+	int v[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, v)) return NULL;
+	HANDLE h = pipe_wrap_anon(v[0]);
+	obj_get(h, H_FILE)->autre = v[1] + 1;
 	return h;
 }
 // Ouverture cote client (CreateFile). Rend 0 si le nom n'est pas un tube.
@@ -228,6 +243,12 @@ static uint32_t pipe_read(Obj *o, Pipe *p, void *b, size_t n, int flags, uint32_
 	}
 	if (p->server && !p->connected && !take_client(o, p)) return 0xc00000b0;
 	ssize_t r;
+	if (!n && !p->msg) { // lecture vide (libuv) : finit quand des octets arrivent, sans les prendre
+		struct pollfd f = {o->fd, POLLIN, 0};
+		if (poll(&f, 1, flags & MSG_DONTWAIT ? 0 : -1) <= 0) return 0x103;
+		char c;
+		return recv(o->fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) ? 0 : eof_status(p);
+	}
 	if (p->msg) {
 		do r = recv(o->fd, NULL, 0, MSG_PEEK | MSG_TRUNC | flags); while (r < 0 && errno == EINTR);
 		if (r > (ssize_t)n) { // message plus grand que le tampon : le reste attend
@@ -300,6 +321,19 @@ BOOL pipe_rw(HANDLE h, void *b, DWORD n, DWORD *done, void *ov, bool wr) {
 	if (s) { SETERR(pipe_error(s)); return 0; }
 	return 1;
 }
+static int file_err(int e) { return e; }
+BOOL pipe_rw_apc(HANDLE h, void *b, DWORD n, void *ov, void *fn, bool wr) {
+	Obj *o;
+	Pipe *p = pipe_of(h, &o);
+	if (!p) return 0;
+	if (p->server && !p->connected && !take_client(o, p)) { SETERR(536); return 0; }
+	Op *op = aio_op(h, o->fd, ov, wr ? POLLOUT : POLLIN, wr ? write_step : read_step);
+	op->iov[0] = (struct iovec){b, n};
+	op->apc = fn; op->tid = teb()->tid; op->apc_err = file_err; op->apc_n = 3;
+	if (aio_start(op, NULL) < 0 && teb()->last_error != 234) return 0; // message coupe : la routine est appelee quand meme
+	SETERR(0);
+	return 1;
+}
 // PeekNamedPipe sur un tube nomme.
 BOOL pipe_peek(HANDLE h, void *b, DWORD n, DWORD *rd, DWORD *avail, DWORD *left) {
 	Obj *o;
@@ -363,6 +397,7 @@ W(BOOL, GetNamedPipeHandleStateW, HANDLE h, DWORD *state, DWORD *count, DWORD *a
 	}
 	return 1;
 }
+ALIAS(GetNamedPipeHandleStateA, w_GetNamedPipeHandleStateW)
 static BOOL peer_pid(HANDLE h, DWORD *pid, bool want_server) {
 	Obj *o;
 	Pipe *p = pipe_of(h, &o);

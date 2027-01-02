@@ -215,7 +215,7 @@ static long nt_rw(HANDLE h, HANDLE event, void *apc, void *ctx, Io *io, void *b,
 	if (fd < 0) return 0xc0000008;
 	ssize_t r = off && *off >= 0 ? (wr ? pwrite(fd, b, n, *off) : pread(fd, b, n, *off)) : -1;
 	if (r < 0 && (!off || *off < 0 || errno == ESPIPE)) r = wr ? write(fd, b, n) : read(fd, b, n);
-	long s = r < 0 ? (errno == EPIPE ? 0xc000014b : 0xc0000001) : !r && n && !wr ? 0xc0000011 : 0; // fin de fichier
+	long s = r < 0 ? (errno == EPIPE || errno == ECONNRESET ? 0xc000014b : 0xc0000001) : !r && n && !wr ? (fd_is_pipe(fd) ? 0xc000014b : 0xc0000011) : 0; // fin de fichier ou de tube
 	io->status = (uint32_t)s; io->info = r < 0 ? 0 : r;
 	return s;
 }
@@ -224,8 +224,8 @@ W(long, NtWriteFile, HANDLE h, HANDLE ev, void *apc, void *ctx, Io *io, void *b,
 
 // --- ce que la passerelle refuse proprement (le programme recoit une erreur normale) -------
 static BOOL no(void) { SETERR(50); return 0; } // ERROR_NOT_SUPPORTED
-W(BOOL, CancelIo, HANDLE h) { Obj *o = obj_get(h, H_FILE); if (!o) return 0; dir_watch_cancel(o); aio_cancel(h, NULL); return 1; }
-W(BOOL, CancelIoEx, HANDLE h, void *ov) { Obj *o = obj_get(h, H_FILE); if (o && (dir_watch_cancel(o) | (aio_cancel(h, ov) > 0))) return 1; SETERR(1168); return 0; }
+W(BOOL, CancelIo, HANDLE h) { Obj *o = obj_get(h, H_FILE); if (!o) return 0; dir_watch_cancel(o); aio_cancel(h, NULL); afd_cancel(h, NULL); return 1; }
+W(BOOL, CancelIoEx, HANDLE h, void *ov) { Obj *o = obj_get(h, H_FILE); if (o && (dir_watch_cancel(o) | (aio_cancel(h, ov) > 0) | (afd_cancel(h, ov) > 0))) return 1; SETERR(1168); return 0; }
 W(BOOL, SetFileCompletionNotificationModes, HANDLE h, uint8_t modes) { Obj *o = obj_get(h, H_FILE); if (!o) return 0; o->skip_sync = modes & 1; return 1; }
 W(BOOL, CancelSynchronousIo, HANDLE h) { SETERR(1168); return 0; }
 W(BOOL, GetThreadContext, HANDLE h, void *c) { return no(); }

@@ -3,6 +3,7 @@
 #include "gfx_boucles.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_OUTLINE_H
 #include FT_TRUETYPE_TABLES_H
 #include FT_TRUETYPE_TAGS_H
 #include <fcntl.h>
@@ -579,6 +580,8 @@ static Glyph *get(int font, int size, uint32_t cp) {
 			cache_clear();
 			return get(font, size, cp);
 		}
+		bool thick = font == F_MONOB;
+		if (thick) font = F_MONO;
 		FT_Face f = face[font];
 		uint32_t c = cp == 0xa0 ? ' ' : cp; // espace insecable : meme dessin
 		uint32_t gi = 0;
@@ -593,7 +596,7 @@ static Glyph *get(int font, int size, uint32_t cp) {
 			}
 		}
 		if (font == F_MONO && c >= 0x80) room = imax(1, cp & SEQ ? 2 : cp_cols(c)) * size * 0.6f;
-		*g = (Glyph){.cp = cp, .font = font, .size = size, .adv = f ? size / 2.f : 0.01f};
+		*g = (Glyph){.cp = cp, .font = thick ? F_MONOB : font, .size = size, .adv = f ? size / 2.f : 0.01f};
 		cached++;
 		if (!f) return g;
 		if (!other && font != F_ICON && c >= 0x80 && !blank(c) && !FT_Get_Char_Index(f, c)) { box_glyph(g, size, room > 0 ? room : 0); return g; }
@@ -601,9 +604,11 @@ static Glyph *get(int font, int size, uint32_t cp) {
 		bool scaled = font <= F_BOLD && !other; // Selawik est plus petite que son corps ne le dit
 		if (scaled || (font <= F_BOLD && f == face[F_MONO])) FT_Set_Char_Size(f, 0, size * gfx_ui_scale, 72, 72);
 		else FT_Set_Pixel_Sizes(f, 0, size);
-		int load = FT_LOAD_RENDER | (font == F_ICON ? FT_LOAD_NO_HINTING : FT_LOAD_TARGET_LIGHT);
+		thick &= !other && !(c >= 0x2500 && c < 0x25a0); // filets et blocs : ils doivent se toucher, tels quels
+		int load = (thick ? 0 : FT_LOAD_RENDER) | (font == F_ICON ? FT_LOAD_NO_HINTING : FT_LOAD_TARGET_LIGHT);
 		if (FT_Load_Char(f, c, load)) return g;
 		FT_GlyphSlot s = f->glyph;
+		if (thick) { FT_Outline_EmboldenXY(&s->outline, size * 64 / 18, size * 64 / 40); if (FT_Render_Glyph(s, FT_RENDER_MODE_LIGHT)) return g; }
 		float adv = s->linearHoriAdvance / 65536.f;
 		if (room > 0 && adv > room) { // trop large pour ses colonnes : plus petit
 			FT_Set_Pixel_Sizes(f, 0, imax(4, size * room / adv));

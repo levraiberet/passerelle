@@ -30,6 +30,7 @@ static size_t records;
 static bool building;
 
 void folders_registry(void (*def)(const char *, const char *, const char *)); // dossiers.c
+void nls_registre(void (*def)(const char *, const char *, const char *)); // nls.c
 
 // --- arbre -----------------------------------------------------------------------------------------------------------
 // Ordre de Windows : en majuscules (« _ » vient apres les lettres).
@@ -926,12 +927,7 @@ static void add_defaults(void) {
 	def("HKCU\\Volatile Environment", "USERPROFILE", "C:\\Users\\beret");
 	def("HKCU\\Volatile Environment", "APPDATA", "C:\\Users\\beret\\AppData\\Roaming");
 	def("HKCU\\Volatile Environment", "LOCALAPPDATA", "C:\\Users\\beret\\AppData\\Local");
-	def("HKCU\\Control Panel\\International", "LocaleName", "fr-FR");
-	def("HKCU\\Control Panel\\International", "sDecimal", ",");
-	def("HKCU\\Control Panel\\International", "sThousand", "\xe2\x80\xaf");
-	def("HKCU\\Control Panel\\International", "sList", ";");
-	def("HKCU\\Control Panel\\International", "sShortDate", "dd/MM/yyyy");
-	def("HKCU\\Control Panel\\International", "sTimeFormat", "HH:mm:ss");
+	nls_registre(def);
 	def("HKCU\\Control Panel\\Desktop", "LogPixels", "96");
 	folders_registry(def);
 }

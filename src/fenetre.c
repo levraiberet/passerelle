@@ -1333,6 +1333,7 @@ W(short, VkKeyScanW, wchar16 c) { return w_VkKeyScanA(c); }
 W(int, ToUnicode, unsigned vk, unsigned sc, const uint8_t *st, wchar16 *b, int n, unsigned f) { if (n < 1 || sc & 0x8000 || !key_char[vk & 255]) return 0; // 0x8000 : touche relachee
 	 b[0] = key_char[vk & 255]; return 1; }
 W(int, ToUnicodeEx, unsigned vk, unsigned sc, const uint8_t *st, wchar16 *b, int n, unsigned f, void *l) { return w_ToUnicode(vk, sc, st, b, n, f); }
+W(int, ToAscii, unsigned vk, unsigned sc, const uint8_t *st, uint16_t *b, unsigned f) { (void)st; (void)f; if (sc & 0x8000 || !key_char[vk & 255]) return 0; *b = key_char[vk & 255]; return 1; }
 W(int, ToAsciiEx, unsigned vk, unsigned sc, const uint8_t *st, uint16_t *b, unsigned f, void *l) { if (sc & 0x8000 || !key_char[vk & 255]) return 0; *b = key_char[vk & 255]; return 1; }
 W(void *, GetKeyboardLayout, DWORD t) { return (void *)0x040c040cul; }
 W(int, GetKeyboardLayoutList, int n, void **l) { if (n > 0 && l) l[0] = (void *)0x040c040cul; return 1; }

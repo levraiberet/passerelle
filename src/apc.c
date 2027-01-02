@@ -127,7 +127,8 @@ static BOOL file_ex(HANDLE h, void *b, DWORD n, Ov *ov, void *fn, bool wr) {
 	if (!ov || !fn) { SETERR(87); return 0; }
 	Obj *o = obj_get(h, H_FILE);
 	if (!o) return 0;
-	if (o->pipe || !(o->flags & 0x40000000)) { SETERR(o->pipe ? 50 : 87); return 0; } // tube : non ; FILE_FLAG_OVERLAPPED exige
+	if (o->pipe) return pipe_rw_apc(h, b, n, ov, fn, wr);
+	if (!(o->flags & 0x40000000)) { SETERR(87); return 0; } // FILE_FLAG_OVERLAPPED exige
 	HANDLE ev = ov->event;
 	ov->event = NULL; // hEvent est au programme
 	DWORD done = 0;

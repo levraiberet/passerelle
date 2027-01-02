@@ -78,7 +78,7 @@ void *rva(const Module *m, uint32_t off, uint32_t len); // NULL si hors de l'ima
 void tls_thread_init(void);
 extern int mesure, nmissing;
 extern bool pe_analyse; // inspection seule : accepte aussi 32 bits et .NET, rien n'est executable
-extern char first_missing[256];
+extern char first_missing[256], first_optional[256]; // first_optional : dans une DLL d'appoint, sans effet sur le verdict
 extern bool pe_sealed; // plus aucune ouverture : seuls les fichiers donnes par pe_give sont lus
 int pe_give(const char *path);
 void pe_give_dlls(const char *exe);

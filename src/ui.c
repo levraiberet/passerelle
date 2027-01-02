@@ -166,6 +166,13 @@ static Gdi *icon_of(const Module *m, const void *name, int want) {
 }
 W(Gdi *, LoadIconA, void *inst, const char *name) { wchar16 *k = (uintptr_t)name >= 0x10000 ? u16dup(name) : NULL; Gdi *g = icon_of(inst ? module_at(inst) : NULL, k ? (const void *)k : name, 32); free(k); return g; }
 W(Gdi *, LoadIconW, void *inst, const wchar16 *name) { return icon_of(inst ? module_at(inst) : NULL, name, 32); }
+W(long, LoadIconWithScaleDown, void *inst, const wchar16 *name, int cx, int cy, Gdi **out) {
+	extern WINAPI Gdi *w_LoadImageW(void *, const wchar16 *, unsigned, int, int, unsigned);
+	if (!out) return (long)0x80070057;
+	*out = w_LoadImageW(inst, name, 1, cx, cy, 0);
+	return *out ? 0 : (long)0x80070715; // ressource absente
+}
+EXPORT("comctl32#381", w_LoadIconWithScaleDown)
 W(long, LoadIconMetric, void *inst, const wchar16 *name, int metric, Gdi **out) { *out = icon_of(inst ? module_at(inst) : NULL, name, metric ? 32 : 16); return 0; }
 Gdi *bitmap_dib(const uint8_t *d, uint32_t size, uint32_t at) { // at : debut des points, 0 = juste apres l'en-tete
 	if (!d || size < 40) return NULL;
@@ -295,8 +302,70 @@ W(HANDLE, GetClipboardData, unsigned fmt) {
 }
 W(BOOL, IsClipboardFormatAvailable, unsigned fmt) { if (fmt != 1 && fmt != 13 && fmt != 7) return 0; char *t = ecran_paste(); free(t); return t != NULL; }
 W(int, CountClipboardFormats, void) { return w_IsClipboardFormatAvailable(13) ? 3 : 0; }
-W(unsigned, RegisterClipboardFormatA, const char *n) { return 0xc100; }
-W(unsigned, RegisterClipboardFormatW, const wchar16 *n) { return 0xc100; }
+// Formats enregistres : un numero par nom (sans casse), a partir de 0xc000.
+static char *clip_names[256];
+W(unsigned, RegisterClipboardFormatA, const char *n) {
+	if (!n || !*n) { SETERR(87); return 0; }
+	for (int i = 0; i < 256; i++) {
+		if (!clip_names[i]) clip_names[i] = strdup(n);
+		if (!strcasecmp(clip_names[i], n)) return 0xc000 + i;
+	}
+	SETERR(8);
+	return 0;
+}
+W(unsigned, RegisterClipboardFormatW, const wchar16 *n) { char *u = n ? u8dup(n) : NULL; unsigned r = w_RegisterClipboardFormatA(u); free(u); return r; }
+W(int, GetClipboardFormatNameW, unsigned f, wchar16 *b, int n) {
+	if (f < 0xc000 || f > 0xc0ff || !clip_names[f - 0xc000] || !b || n < 1) { SETERR(87); return 0; }
+	int k = u8_to_u16(clip_names[f - 0xc000], -1, NULL, 0);
+	if (k >= n) k = n - 1;
+	u8_to_u16(clip_names[f - 0xc000], -1, b, k + 1);
+	b[k] = 0;
+	return k;
+}
+W(int, GetClipboardFormatNameA, unsigned f, char *b, int n) {
+	if (f < 0xc000 || f > 0xc0ff || !clip_names[f - 0xc000] || !b || n < 1) { SETERR(87); return 0; }
+	return snprintf(b, n, "%s", clip_names[f - 0xc000]) < n ? (int)strlen(b) : n - 1;
+}
+// Les changements du presse-papiers du bureau ne sont pas annonces : s'inscrire echoue.
+W(HWND, SetClipboardViewer, HWND h) { (void)h; SETERR(50); return 0; }
+W(BOOL, ChangeClipboardChain, HWND a, HWND b) { (void)a; (void)b; return 0; }
+
+// --- pas d'ecran tactile, de stylet ni de fenetre translucide -------------------------------------------------------
+W(BOOL, RegisterTouchWindow, HWND h, unsigned f) { (void)h; (void)f; SETERR(50); return 0; }
+W(BOOL, UnregisterTouchWindow, HWND h) { (void)h; SETERR(50); return 0; }
+W(BOOL, IsTouchWindow, HWND h, unsigned *f) { (void)h; if (f) *f = 0; return 0; }
+W(BOOL, GetPointerType, unsigned id, DWORD *t) { (void)id; (void)t; SETERR(87); return 0; }
+W(BOOL, GetPointerInfo, unsigned id, void *i) { (void)id; (void)i; SETERR(87); return 0; }
+W(BOOL, GetPointerPenInfo, unsigned id, void *i) { (void)id; (void)i; SETERR(87); return 0; }
+W(BOOL, GetPointerPenInfoHistory, unsigned id, DWORD *n, void *i) { (void)id; (void)n; (void)i; SETERR(87); return 0; }
+W(BOOL, GetPointerFrameTouchInfo, unsigned id, DWORD *n, void *i) { (void)id; (void)n; (void)i; SETERR(87); return 0; }
+W(BOOL, GetPointerFrameTouchInfoHistory, unsigned id, DWORD *e, DWORD *n, void *i) { (void)id; (void)e; (void)n; (void)i; SETERR(87); return 0; }
+W(BOOL, SkipPointerFrameMessages, unsigned id) { (void)id; SETERR(87); return 0; }
+W(BOOL, GetPointerDeviceRects, HANDLE d, void *a, void *b) { (void)d; (void)a; (void)b; SETERR(87); return 0; }
+W(BOOL, UpdateLayeredWindow, HWND h, void *dc, void *pos, void *size, void *src, void *from, uint32_t key, void *blend, DWORD flags) { (void)h; (void)dc; (void)pos; (void)size; (void)src; (void)from; (void)key; (void)blend; (void)flags; SETERR(50); return 0; }
+W(BOOL, UpdateLayeredWindowIndirect, HWND h, const void *info) { (void)h; (void)info; SETERR(50); return 0; }
+W(HANDLE, RegisterPowerSettingNotification, HANDLE h, const void *guid, DWORD flags) { (void)h; (void)guid; (void)flags; SETERR(50); return NULL; }
+W(BOOL, UnregisterPowerSettingNotification, HANDLE h) { (void)h; SETERR(6); return 0; }
+W(long, GetDisplayConfigBufferSizes, uint32_t flags, uint32_t *np, uint32_t *nm) { (void)flags; if (np) *np = 0; if (nm) *nm = 0; return 50; }
+W(long, QueryDisplayConfig, uint32_t flags, uint32_t *np, void *p, uint32_t *nm, void *m, void *topo) { (void)flags; (void)np; (void)p; (void)nm; (void)m; (void)topo; return 50; }
+W(long, DisplayConfigGetDeviceInfo, void *h) { (void)h; return 50; }
+W(BOOL, AttachThreadInput, DWORD a, DWORD b, BOOL on) { (void)a; (void)b; (void)on; return 0; }
+W(BOOL, EnableNonClientDpiScaling, HWND h) { (void)h; return 1; }
+W(BOOL, IsValidDpiAwarenessContext, void *c) { intptr_t v = (intptr_t)c; return v <= -1 && v >= -5; }
+W(void *, GetThreadDpiAwarenessContext, void) { return (void *)-4; }
+typedef struct { DWORD size; WRect item, button; DWORD state; HWND combo, edit, list; } ComboInfo;
+W(BOOL, GetComboBoxInfo, HWND h, ComboInfo *i) { // pas de fenetre de liste a part ; « edit » : la boite elle-meme
+	Win *w = win_of(h);
+	if (!w || !i || i->size < sizeof *i || !w->cls) { SETERR(87); return 0; }
+	int cw, ch;
+	win_client(w, &cw, &ch);
+	i->item = (WRect){3, 3, cw - 22, ch - 3};
+	i->button = (WRect){cw - 20, 1, cw - 1, ch - 1};
+	i->state = 0;
+	i->combo = h; i->edit = h; i->list = 0;
+	return 1;
+}
+W(BOOL, GetMenuBarInfo, HWND h, long object, long item, void *info) { (void)h; (void)object; (void)item; (void)info; SETERR(50); return 0; }
 W(BOOL, AddClipboardFormatListener, HWND h) { return 1; }
 W(BOOL, RemoveClipboardFormatListener, HWND h) { return 1; }
 W(HWND, GetClipboardOwner, void) { return 0; }
@@ -406,6 +475,7 @@ W(BOOL, RemoveWindowSubclass, HWND h, SubProc fn, uintptr_t id) {
 W(BOOL, GetWindowSubclass, HWND h, SubProc fn, uintptr_t id, uintptr_t *data) { for (Sub *s = subs; s; s = s->next) if (s->h == h && s->fn == fn && s->id == id) { if (data) *data = s->data; return 1; } return 0; }
 W(LRESULT, DefSubclassProc, HWND h, unsigned m, WPARAM wp, LPARAM lp) { Chain *c = chain_of(h); return c && c->cur ? next_sub(c, c->cur->next, h, m, wp, lp) : 0; }
 EXPORT("comctl32#410", w_SetWindowSubclass)
+EXPORT("comctl32#411", w_GetWindowSubclass)
 EXPORT("comctl32#412", w_RemoveWindowSubclass)
 EXPORT("comctl32#413", w_DefSubclassProc)
 
@@ -583,6 +653,7 @@ W(uintptr_t, SHGetFileInfoW, const wchar16 *p, DWORD a, void *info, unsigned n, 
 W(uintptr_t, SHGetFileInfoA, const char *p, DWORD a, void *info, unsigned n, unsigned f) { return file_info(p, a, info, n, f, false); }
 W(BOOL, Shell_GetImageLists, void **large, void **small) { if (large) *large = system_images(false); if (small) *small = system_images(true); return 1; }
 W(long, SHGetImageList, int which, const void *iid, void **out) { *out = system_images(which == 1 || which == 3); return 0; }
+EXPORT("shell32#727", w_SHGetImageList)
 // Icones d'un fichier : celles de ses ressources quand c'est le programme lui-meme, sinon celle de son type.
 static unsigned extract_icons(const void *file, int index, Gdi **large, Gdi **small, unsigned n, bool wide) {
 	if (index == -1 && !large && !small) return 1;

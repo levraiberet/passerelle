@@ -12,6 +12,7 @@ typedef struct ImgList {
 	unsigned flags;
 	int over[16];      // superpositions, a partir de 1
 	uint32_t *px;      // vignettes l'une apres l'autre
+	Gdi *vue;          // bitmap rendu par ImageList_GetImageInfo
 } ImgList;
 
 static ImgList *list(void *p) { ImgList *l = p; return (uintptr_t)l >= 0x10000 && l->magic == MAGIC ? l : NULL; }
@@ -67,7 +68,7 @@ W(void *, ImageList_Create, int cx, int cy, unsigned flags, int first, int more)
 	for (int i = 0; i < 16; i++) l->over[i] = -1;
 	return l;
 }
-W(BOOL, ImageList_Destroy, void *p) { ImgList *l = list(p); if (!l) return 0; l->magic = 0; free(l->px); free(l); return 1; }
+W(BOOL, ImageList_Destroy, void *p) { ImgList *l = list(p); if (!l) return 0; l->magic = 0; if (l->vue) w_DeleteObject(l->vue); free(l->px); free(l); return 1; }
 // Bitmap des ressources (ou fichier) decoupe en vignettes de cx points de large.
 W(void *, ImageList_LoadImageW, void *inst, const wchar16 *name, int cx, int grow_, uint32_t mask, unsigned type, unsigned flags) {
 	extern WINAPI Gdi *w_LoadImageW(void *, const wchar16 *, unsigned, int, int, unsigned);
@@ -117,6 +118,16 @@ W(int, ImageList_ReplaceIcon, void *p, int i, Gdi *g) {
 		for (int k = 0; k < 4; k++) *o |= s[k] / n << 8 * k;
 	}
 	return i;
+}
+typedef struct { Gdi *image, *mask; int r1, r2; WRect rc; } ImageInfo;
+W(BOOL, ImageList_GetImageInfo, void *p, int i, ImageInfo *out) { // la bande : une colonne de vignettes
+	ImgList *l = list(p);
+	if (!l || i < 0 || i >= l->n || !out) return 0;
+	if (l->vue) w_DeleteObject(l->vue);
+	extern WINAPI Gdi *w_CreateBitmap(int, int, unsigned, unsigned, const uint8_t *);
+	l->vue = w_CreateBitmap(l->cx, l->cy * l->n, 1, 32, (const uint8_t *)l->px);
+	*out = (ImageInfo){.image = l->vue, .rc = {0, i * l->cy, l->cx, (i + 1) * l->cy}};
+	return l->vue != NULL;
 }
 W(int, ImageList_GetImageCount, void *p) { ImgList *l = list(p); return l ? l->n : 0; }
 W(BOOL, ImageList_SetImageCount, void *p, unsigned n) { ImgList *l = list(p); return l && n <= 65536 && grow(l, n); }

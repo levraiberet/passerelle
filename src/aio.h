@@ -26,7 +26,7 @@ typedef struct Op {
 	void *out; int *outlen; uint32_t *outflags;
 	HANDLE other;
 	uint32_t want_bytes, addr_room;
-	void *apc; uint32_t tid; int (*apc_err)(int); // routine d'achevement (apc.c), a la place de l'evenement et du port
+	void *apc; uint32_t tid; int (*apc_err)(int), apc_n; // routine d'achevement (apc.c), a la place de l'evenement et du port
 } Op;
 Op *aio_op(HANDLE h, int fd, void *ov, short dir, int (*step)(Op *));
 // Lance l'operation : 1 reussie tout de suite, 0 en attente (ERROR_IO_PENDING), -1 echec (dernier code pose).

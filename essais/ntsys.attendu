@@ -1,0 +1,38 @@
+anon_pipe(&in_ours, &in_theirs, 0)             1
+anon_pipe(&out_ours, &out_theirs, 1)           1
+GetFileType(out_ours)                          3
+CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi) 1
+ReadFileEx(out_ours, buf, sizeof buf, &ov, done) 1
+SleepEx(50, TRUE)                              0
+WriteFileEx(in_ours, "bonjour", 7, &ow, done)  1
+reponse du fils                                BONJOUR
+WaitForSingleObject(pi.hProcess, 5000)         0
+code                                           7
+GetLastError()                                 109
+file(f, &io, b, sizeof u.b, 18) >= 0x80000000u 0
+*(long long *)(b + 48)                         9
+b[61]                                          0
+*(DWORD *)(b + 96) > 0                         1
+(ULONG)file(f, &io, b, 104, 18) == 0x80000005u 1
+file(f, &io, b, 4, 8)                          0
+(*(DWORD *)b & 3)                              3
+volume(f, &io, b, sizeof u.b, 4)               0
+*(DWORD *)b                                    7
+volume(f, &io, b, sizeof u.b, 1)               0
+volume(f, &io, b, sizeof u.b, 3)               0
+*(DWORD *)(b + 16) * *(DWORD *)(b + 20) >= 512 1
+volume(f, &io, b, sizeof u.b, 5)               0
+volume(f, &io, b, sizeof u.b, 7)               0
+sys(0, b, sizeof(SYSTEM_BASIC_INFORMATION), &len) 0
+len == sizeof(SYSTEM_BASIC_INFORMATION)        1
+((SYSTEM_BASIC_INFORMATION *)b)->NumberOfProcessors == (char)info.dwNumberOfProcessors 1
+sys(8, b, info.dwNumberOfProcessors * 48, &len) 0
+len == info.dwNumberOfProcessors * 48          1
+proc(GetCurrentProcess(), 0, basic, sizeof basic, &len) 0
+basic[4] == GetCurrentProcessId()              1
+basic[5] != 0                                  1
+dos((NTSTATUS)0xc007006d)                      109
+dos((NTSTATUS)0xc000014b)                      109
+CreatePipe(&r, &s, NULL, 0)                    1
+ReadFile(r, b, 0, &w, NULL)                    1
+avail                                          1

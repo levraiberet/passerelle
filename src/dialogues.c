@@ -279,29 +279,29 @@ W(HWND, GetNextDlgTabItem, HWND h, HWND from, BOOL back) { Win *d = win_of(h); i
 W(HWND, GetNextDlgGroupItem, HWND h, HWND from, BOOL back) { Win *c = win_of(from); return c && c->next && !(c->next->style & 0x20000) ? c->next->h : from; }
 
 // --- boite de message -----------------------------------------------------------------------------------------------
+static BOOL *box_checked; // case a cocher de TaskDialog
 static intptr_t WINAPI box_proc(HWND h, unsigned m, WPARAM wp, LPARAM lp) {
+	if (m == 0x111 && (wp & 0xffff) == 0xfffe) { if (box_checked) *box_checked = !*box_checked; return 1; }
 	if (m == 0x111) { w_EndDialog(h, wp & 0xffff); return 1; }
 	return 0;
 }
-static int message_box(HWND parent, const char *body, const char *title, uint32_t type) {
-	static const struct { int n, id[3]; const char *label[3]; } sets[] = {
-		{1, {1}, {"OK"}}, {2, {1, 2}, {"OK", "Annuler"}}, {3, {3, 4, 5}, {"Abandonner", "Réessayer", "Ignorer"}},
-		{3, {6, 7, 2}, {"&Oui", "&Non", "Annuler"}}, {2, {6, 7}, {"&Oui", "&Non"}}, {2, {4, 2}, {"Réessayer", "Annuler"}}, {3, {2, 10, 11}, {"Annuler", "Réessayer", "Continuer"}}};
-	int k = (type & 15) < 7 ? type & 15 : 0, def = imin((type >> 8) & 15, sets[k].n - 1);
-	Msg dummy;
-	(void)dummy;
+uint16_t nls_user_lcid(void); // nls.c
+// Boite de texte et de boutons ; « check » : case a cocher en bas.
+static int run_box(HWND parent, const char *text, const char *title, int n, const int *id, const char *const *label, int def, const char *check, BOOL *checked) {
 	dialog_class();
 	HWND h = win_create("#32770", title, 0x00c80000, 0, 200, 160, 420, 140, parent, 0);
 	Win *w = win_of(h);
 	if (!w || !gui_on) {
-		fprintf(stderr, "[%s] %s\n", title, body);
+		fprintf(stderr, "[%s] %s\n", title, text);
 		if (w) w_DestroyWindow(h);
-		return sets[k].id[def];
+		return id[def];
 	}
 	DlgProc p = box_proc;
 	memcpy(w->extra + sizeof p, &p, sizeof p);
-	int widest = 0, lines = 0, lh = font_height(13);
-	for (const char *s = body; *s && lines < 40;) {
+	int widest = 0, lines = 0, lh = font_height(13), bw[16], total = 0;
+	if (n > 16) n = 16;
+	for (int i = 0; i < n; i++) { bw[i] = imax(100, text_w(F_REG, 12, label[i]) + 28); total += bw[i] + 8; }
+	for (const char *s = text; *s && lines < 40;) {
 		int len = strcspn(s, "\n");
 		char t[1024];
 		snprintf(t, sizeof t, "%.*s", len, s);
@@ -310,19 +310,33 @@ static int message_box(HWND parent, const char *body, const char *title, uint32_
 		lines += 1 + tw / 460;
 		s += len + (s[len] == '\n');
 	}
-	int cw = iclamp(imax(widest + 48, sets[k].n * 108 + 24), 260, 520), ch = imax(1, lines) * lh + 24 + 60;
+	int cw = iclamp(imax(widest + 48, total + 24), 260, 680), ch = imax(1, lines) * lh + 24 + 60;
 	w_SetWindowPos(h, 0, 0, 0, cw, ch, 2 | 4 | 0x10);
-	win_create("static", body, 0x50000080, 0, 24, 18, cw - 48, ch - 74, h, 0xffff);
-	HWND focus = 0;
-	for (int i = 0; i < sets[k].n; i++) {
-		HWND b = win_create("button", sets[k].label[i], 0x50010000 | (i == def), 0, cw - 12 - (sets[k].n - i) * 108, ch - 44, 100, 32, h, sets[k].id[i]);
+	win_create("static", text, 0x50000080, 0, 24, 18, cw - 48, ch - 74, h, 0xffff);
+	HWND focus = 0, box = check ? win_create("button", check, 0x50010003, 0, 24, ch - 40, cw - total - 40, 24, h, 0xfffe) : 0;
+	for (int i = 0, x = cw - total - 12; i < n; x += bw[i] + 8, i++) {
+		HWND b = win_create("button", label[i], 0x50010000 | (i == def), 0, x, ch - 44, bw[i], 32, h, id[i]);
 		if (i == def) focus = b;
 	}
 	DlgState *d = dlg_of(w);
 	d->focus = focus;
-	d->defid = sets[k].id[def];
+	d->defid = id[def];
+	if (box) w_ShowWindow(box, 5);
+	BOOL *avant = box_checked;
+	box_checked = checked;
 	int r = run_modal(h, parent);
-	return r ? r : sets[k].id[def];
+	box_checked = avant;
+	return r ? r : id[def];
+}
+static int message_box(HWND parent, const char *body, const char *title, uint32_t type) {
+	static const struct { int n, id[3]; const char *label[3]; } tables[2][7] = {{
+		{1, {1}, {"OK"}}, {2, {1, 2}, {"OK", "Annuler"}}, {3, {3, 4, 5}, {"Abandonner", "Réessayer", "Ignorer"}},
+		{3, {6, 7, 2}, {"&Oui", "&Non", "Annuler"}}, {2, {6, 7}, {"&Oui", "&Non"}}, {2, {4, 2}, {"Réessayer", "Annuler"}}, {3, {2, 10, 11}, {"Annuler", "Réessayer", "Continuer"}}}, {
+		{1, {1}, {"OK"}}, {2, {1, 2}, {"OK", "Cancel"}}, {3, {3, 4, 5}, {"&Abort", "&Retry", "&Ignore"}},
+		{3, {6, 7, 2}, {"&Yes", "&No", "Cancel"}}, {2, {6, 7}, {"&Yes", "&No"}}, {2, {4, 2}, {"&Retry", "Cancel"}}, {3, {2, 10, 11}, {"Cancel", "&Retry", "&Continue"}}}}, *sets;
+	sets = tables[(nls_user_lcid() & 0x3ff) != 0x0c];
+	int k = (type & 15) < 7 ? type & 15 : 0, def = imin((type >> 8) & 15, sets[k].n - 1);
+	return run_box(parent, body, title, sets[k].n, sets[k].id, sets[k].label, def, NULL, NULL);
 }
 static HWND box_parent(HWND p) { return win_of(p) ? p : 0; }
 W(int, MessageBoxW, HANDLE parent, const wchar16 *text, const wchar16 *caption, uint32_t type) {
@@ -1046,3 +1060,56 @@ end:
 }
 W(intptr_t, PropertySheetW, const SheetDef *d) { return property_sheet(d, true); }
 W(intptr_t, PropertySheetA, const SheetDef *d) { return property_sheet(d, false); }
+
+// --- TaskDialog (comctl32 6) : titre, consigne, texte, boutons et case a cocher ; ni choix radio ni volet deroulant ------
+#pragma pack(push, 1)
+typedef struct { int id; const wchar16 *text; } TaskButton;
+typedef struct {
+	uint32_t size; HWND parent; void *inst; uint32_t flags, common; const wchar16 *title, *icon, *main, *content;
+	uint32_t n; const TaskButton *buttons; int def; uint32_t nradio; const TaskButton *radios; int radio;
+	const wchar16 *verify, *expanded, *show, *hide, *footer_icon, *footer; void *callback; intptr_t data; uint32_t width;
+} TaskConfig;
+#pragma pack(pop)
+_Static_assert(sizeof(TaskConfig) == (sizeof(void *) == 8 ? 160 : 96), "TASKDIALOGCONFIG");
+static char *task_text(void *inst, const wchar16 *s) { // chaine, ou numero dans les ressources
+	if (!s) return strdup("");
+	if ((uintptr_t)s >= 0x10000) return u8dup(s);
+	int n = 0;
+	const wchar16 *r = inst ? res_string(module_at(inst), (uintptr_t)s, &n) : NULL;
+	char *o = calloc(1, n * 3 + 1);
+	if (r) u16_to_u8(r, n, o, n * 3);
+	return o;
+}
+W(long, TaskDialogIndirect, const TaskConfig *c, int *button, int *radio, BOOL *verify) {
+	if (!c || c->size != sizeof *c || c->n > 12) return (long)0x80070057;
+	bool fr = (nls_user_lcid() & 0x3ff) == 0x0c;
+	static const struct { uint32_t bit; int id; const char *fr, *en; } common[] = {{1, 1, "OK", "OK"}, {2, 6, "&Oui", "&Yes"}, {4, 7, "&Non", "&No"}, {0x10, 4, "Réessayer", "&Retry"}, {8, 2, "Annuler", "Cancel"}, {0x20, 8, "Fermer", "&Close"}};
+	int id[20], n = 0, def = 0;
+	char *label[20];
+	for (uint32_t i = 0; i < c->n; i++) {
+		id[n] = c->buttons[i].id; label[n] = task_text(c->inst, c->buttons[i].text);
+		char *nl = strchr(label[n], '\n'); // lien de commande : la note en dessous n'est pas montree
+		if (nl) *nl = 0;
+		n++;
+	}
+	for (int i = 0; i < 6; i++) if (c->common & common[i].bit) { id[n] = common[i].id; label[n++] = strdup(fr ? common[i].fr : common[i].en); }
+	if (!n) { id[0] = 1; label[n++] = strdup("OK"); }
+	for (int i = 0; i < n; i++) if (id[i] == c->def) def = i;
+	char *title = task_text(c->inst, c->title), *head = task_text(c->inst, c->main), *body = task_text(c->inst, c->content), *check = c->verify ? task_text(c->inst, c->verify) : NULL, *text = NULL;
+	if (asprintf(&text, "%s%s%s", head, *head && *body ? "\n\n" : "", body) < 0) text = strdup(body);
+	BOOL checked = !!(c->flags & 0x100);
+	w_GetDesktopWindow();
+	int r = run_box(box_parent(c->parent), text, *title ? title : "passerelle", n, id, (const char *const *)label, def, check, &checked);
+	if (button) *button = r;
+	if (radio) *radio = c->radio;
+	if (verify) *verify = checked;
+	for (int i = 0; i < n; i++) free(label[i]);
+	free(title); free(head); free(body); free(check); free(text);
+	return 0;
+}
+EXPORT("comctl32#345", w_TaskDialogIndirect)
+W(long, TaskDialog, HWND parent, void *inst, const wchar16 *title, const wchar16 *main, const wchar16 *content, DWORD common, const wchar16 *icon, int *button) {
+	TaskConfig c = {.size = sizeof c, .parent = parent, .inst = inst, .common = common, .title = title, .icon = icon, .main = main, .content = content};
+	return w_TaskDialogIndirect(&c, button, NULL, NULL);
+}
+EXPORT("comctl32#344", w_TaskDialog)
